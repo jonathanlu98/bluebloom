@@ -1,5 +1,6 @@
 #import "A2DPSource.h"
 #import <AVFoundation/AVFoundation.h>
+#include <libproc.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #import "BBExperiments.h"
@@ -278,7 +279,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     SinkEndpoint *_chosen;          // Currently configured endpoint
     A2DPCodec *_codec;
     NSMutableDictionary<CodecID, NSNumber *> *_failedCodecs;  // Codecs that failed in this session → CodecFallbackReason
-    NSMutableSet<NSNumber *> *_unsettableRates;               // Virtual device sample rates tried but not settable (old driver)
+    NSMutableSet<NSNumber *> *_unsettableRates;               // Virtual device sample rates tried but not settable (old driver, or the write was refused)
     double _awaitingRate;           // Sample rate the virtual device was asked to switch to, waiting to take effect
     NSUInteger _rateRequests;
     BOOL _pendingReconfigure;
@@ -373,7 +374,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     if (_useSystemAudio || _useVirtualDevice) {
         // Build the capture source first to get its sample rate, so codec selection can match it and avoid resampling
         NSString *error = nil;
-        _systemAudio = _useVirtualDevice ? [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID error:&error]
+        _systemAudio = _useVirtualDevice ? [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID sampleRate:0 error:&error]
                                          : [[SystemAudioSource alloc] initWithError:&error];
         if (!_systemAudio) {
             [self stopWithReason:error exitCode:7];
@@ -1426,9 +1427,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         if (best) [candidates addObject:best];
     }
     // A process tap follows the system output device, so its sample rate cannot be changed; the virtual device is set by this
-    // session (except values already tried and found unsettable); test tone and file can use anything
+    // session (except values already tried and found unsettable, and all of them while another program holds the device
+    // exclusively); test tone and file can use anything
     BOOL fixedRate = _systemAudio && !_useVirtualDevice;
     double current = _systemAudio ? [self captureDeviceRate] : 0;
+    BOOL deviceHeld = _useVirtualDevice && _systemAudio.deviceExclusiveOwner != 0;
     double desired = fixedRate ? current : (_desiredSampleRate ?: (current ?: (_requestedRate ?: 48000)));
     // Pick the codec by priority first (the preferred codec at the front), then pick the sample rate among those this codec
     // supports: exact match, same family, finally cross-family (48k preferred); macOS resamples the difference. Same as Android
@@ -1446,13 +1449,25 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         } else if (endpoint.inUse) {
             reason = CodecFallbackEndpointBusy;
         } else {
+            // rates: what the codec takes; reachable: those the capture device runs at or can be switched to
             NSMutableArray<NSNumber *> *rates = [NSMutableArray array];
+            NSMutableArray<NSNumber *> *reachable = [NSMutableArray array];
             for (NSNumber *value in [endpoint.codec sampleRatesInCapability:endpoint.codecElement]) {
                 if (_options.maxSampleRate > 0 && value.doubleValue > _options.maxSampleRate) continue;
-                if (_useVirtualDevice && [_unsettableRates containsObject:value] && value.doubleValue != current) continue;
                 [rates addObject:value];
+                if (_useVirtualDevice && value.doubleValue != current && (deviceHeld || [_unsettableRates containsObject:value])) continue;
+                [reachable addObject:value];
             }
-            rate = fixedRate ? ([rates containsObject:@(current)] ? current : 0) : A2DPBestSampleRate(rates, desired, NO);
+            if (fixedRate) {
+                rate = [rates containsObject:@(current)] ? current : 0;
+            } else {
+                rate = A2DPBestSampleRate(reachable, desired, NO);
+                // The virtual device is stuck at a rate this codec does not take (typically a player in exclusive mode playing a
+                // 88.2/96 kHz track into headphones whose codec stops at 48 kHz): stream at the nearest rate the codec takes, and
+                // the capture source converts. Giving the codec up instead would end with no codec at all and the headphones
+                // handed back to macOS, which the user sees as Bluetooth disconnecting when the track starts (2026-11-29, Roon)
+                if (!rate && _useVirtualDevice && _systemAudio) rate = A2DPBestSampleRate(rates, current, NO);
+            }
             if (!rate) reason = CodecFallbackUnsupportedRate;
         }
         if (rate) {
@@ -1496,11 +1511,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         return;
     }
     double rate = choice.configuration.sampleRate;
-    if (_useVirtualDevice && _systemAudio && [self captureDeviceRate] != rate) {
+    BOOL deviceDiffers = _useVirtualDevice && _systemAudio && [self captureDeviceRate] != rate;
+    if (deviceDiffers && ![self deviceRateIsStuck:rate]) {
         [self requestDeviceRate:rate];
         return;
     }
-    if (_systemAudio && _systemAudio.sampleRate != rate && ![self replaceCaptureSource]) return;
+    // The device stays at another rate when it could not be switched: the capture source then converts to the stream's rate
+    if (_systemAudio && _systemAudio.sampleRate != rate && ![self replaceCaptureSourceAtRate:rate]) return;
     if (_fallbackCodec) {
         BBLog(@"Could not use %@ (%@), using %@ instead", [A2DPCodec codecWithID:_fallbackCodec].displayName ?: _fallbackCodec,
             FallbackReasonText(_fallbackReason), codec.displayName);
@@ -1520,9 +1537,26 @@ static NSString *FallbackReasonText(CodecFallbackReason reason) {
     return @"?";
 }
 
+static NSString *ProcessLabel(pid_t pid) {
+    char name[2 * MAXCOMLEN + 1] = {0};
+    return proc_name(pid, name, sizeof(name)) > 0 ? [NSString stringWithFormat:@"%s (pid %d)", name, pid] : [NSString stringWithFormat:@"pid %d", pid];
+}
+
+// Whether the virtual device cannot be switched to this rate: another program holds it exclusively (hog mode, e.g. a player
+// set to exclusive access; macOS then refuses the write with '!hog'), or the write was tried before and did not take effect
+- (BOOL)deviceRateIsStuck:(double)rate {
+    pid_t owner = _systemAudio.deviceExclusiveOwner;
+    if (owner != 0) {
+        BBLog(@"Virtual device is held exclusively by %@ at %g kHz and cannot be switched to %g kHz", ProcessLabel(owner),
+              [self captureDeviceRate] / 1000, rate / 1000);
+        return YES;
+    }
+    return [_unsettableRates containsObject:@(rate)];
+}
+
 // Change the virtual device's nominal sample rate and configure once the driver applies it (sample rate change notification);
-// if it has not taken effect within 2 s (e.g. an old driver that does not support that rate), note it and re-choose at the
-// current sample rate
+// if it has not taken effect within 2 s (e.g. an old driver that does not support that rate), note it and re-choose: at the
+// current sample rate when the codec takes it, otherwise at the nearest one with the capture source converting
 - (void)requestDeviceRate:(double)rate {
     double from = [self captureDeviceRate];
     _awaitingRate = rate;
@@ -1535,7 +1569,7 @@ static NSString *FallbackReasonText(CodecFallbackReason reason) {
         if (!strongSelf || strongSelf->_stopping || strongSelf->_awaitingRate != rate || strongSelf->_rateRequests != attempt) return;
         strongSelf->_awaitingRate = 0;
         if ([strongSelf captureDeviceRate] != rate) {
-            BBLog(@"Virtual device did not switch to %g kHz (the driver may need updating), re-choosing at the current sample rate", rate / 1000);
+            BBLog(@"Virtual device did not switch to %g kHz (held by another program, or the driver needs updating), re-choosing", rate / 1000);
             [strongSelf->_unsettableRates addObject:@(rate)];
         }
         [strongSelf configure];
@@ -2058,9 +2092,7 @@ static const double kQuietPollInterval = 0.02;
 - (void)reconsiderConfiguration:(NSString *)reason {
     if (_state < SourceStateConfigured || !_configuration) return;
     CodecChoice *choice = [self chooseCodec];
-    BOOL same = choice.endpoint == _chosen && [choice.configuration.element isEqualToData:_configuration.element] &&
-                (choice.configuration.parameters == _configuration.parameters || [choice.configuration.parameters isEqualToDictionary:_configuration.parameters]);
-    if (same) return;
+    if ([self choiceIsCurrent:choice]) return;
     // Configuration bytes unchanged, only encoder parameters changed (LDAC tier, AAC bitrate): no renegotiation needed, just
     // swap the encoder (the LDAC tier is not part of the AVDTP configuration anyway).
     // Observed (2026-10-13 20:30:12, WH-1000XM4 streaming at 990 kbps): after closing the stream (CLOSE) to change tier, the
@@ -2157,16 +2189,44 @@ static const double kQuietPollInterval = 0.02;
         [self replaceCaptureSource];
         return;
     }
+    // Back at the stream's rate: the capture source stops converting by itself
     if (rate == _configuration.sampleRate) return;
     // Not changed by this session (the user changed it in Audio MIDI Setup, or another program did): re-choose codec and sample rate
+    CodecChoice *choice = [self chooseCodec];
+    if ([self choiceIsCurrent:choice]) {
+        // The headphones would get the same codec at the same rate again: keep the stream open instead of closing and
+        // reopening it for nothing (a player in exclusive mode changes the device's rate with every album), and leave the
+        // device at the rate the other program chose; the capture source converts.
+        // Setting it back is not an option: Roon in exclusive mode sets the rate first and takes hog mode a moment later, so
+        // a write within that moment succeeds, and Roon then plays 96 kHz into a device at 48 kHz, resampled by macOS,
+        // while reporting a lossless exclusive output (2026-11-30). The device returns to the stream's rate the next time
+        // the stream is configured
+        pid_t owner = _systemAudio.deviceExclusiveOwner;
+        BBLog(@"Virtual device sample rate changed to %g kHz%@: the stream stays at %g kHz", rate / 1000,
+              owner != 0 ? [NSString stringWithFormat:@" by %@, which holds it exclusively", ProcessLabel(owner)] : @" by another program",
+              _configuration.sampleRate / 1000);
+        return;
+    }
     BBLog(@"Virtual device sample rate changed to %g kHz, re-choosing codec and sample rate", rate / 1000);
     _pendingReconfigure = YES;
 }
 
+- (BOOL)choiceIsCurrent:(CodecChoice *)choice {
+    return choice.endpoint == _chosen && [choice.configuration.element isEqualToData:_configuration.element] &&
+           (choice.configuration.parameters == _configuration.parameters || [choice.configuration.parameters isEqualToDictionary:_configuration.parameters]);
+}
+
+// Rebuild the capture source at the capture device's current sample rate
 - (BOOL)replaceCaptureSource {
+    return [self replaceCaptureSourceAtRate:0];
+}
+
+// rate is what the virtual device's sound is handed out at (0: the device's current rate); a process tap always follows its
+// output device
+- (BOOL)replaceCaptureSourceAtRate:(double)rate {
     [_systemAudio stop];
     NSString *error = nil;
-    _systemAudio = _useVirtualDevice ? [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID error:&error]
+    _systemAudio = _useVirtualDevice ? [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID sampleRate:rate error:&error]
                                      : [[SystemAudioSource alloc] initWithError:&error];
     if (!_systemAudio) {
         [self stopWithReason:error exitCode:7];

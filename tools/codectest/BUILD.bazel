@@ -82,3 +82,26 @@ cc_binary(
     testonly = True,
     deps = [":aac_roundtrip_lib"],
 )
+
+# Sample rate converter test: Engine/RateConverter fed in uneven chunks → frame count, level, residual (distortion, aliasing, clicks
+# at chunk boundaries). bazel run //tools/codectest:rate_converter; exit code is 0 when everything passes
+objc_library(
+    name = "rate_converter_lib",
+    testonly = True,
+    srcs = [
+        "rate_converter.m",
+        "//Engine:RateConverter.h",
+        "//Engine:RateConverter.m",
+    ],
+    includes = ["../../Engine"],
+    linkopts = [
+        "-framework", "AudioToolbox",
+        "-framework", "Foundation",
+    ],
+)
+
+cc_binary(
+    name = "rate_converter",
+    testonly = True,
+    deps = [":rate_converter_lib"],
+)

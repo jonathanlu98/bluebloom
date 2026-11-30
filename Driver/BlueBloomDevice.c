@@ -380,6 +380,8 @@ static Boolean PlugInHasProperty(const AudioObjectPropertyAddress *address) {
         case kAudioPlugInPropertyResourceBundle:
         case kAudioObjectPropertyCustomPropertyInfoList:
         case kBBPropertyClientAlive:
+        case kBBPropertyHardwareVolume:
+        case kBBPropertyVolumeScalar:
             return true;
         default:
             return false;
@@ -496,7 +498,8 @@ static OSStatus AptX_IsPropertySettable(AudioServerPlugInDriverRef inDriver, Aud
     if (!AptX_HasProperty(inDriver, inObjectID, inClientProcessID, inAddress)) return kAudioHardwareUnknownPropertyError;
     switch (inObjectID) {
         case kObjectID_PlugIn:
-            *outIsSettable = inAddress->mSelector == kBBPropertyClientAlive;
+            *outIsSettable = inAddress->mSelector == kBBPropertyClientAlive || inAddress->mSelector == kBBPropertyHardwareVolume ||
+                             inAddress->mSelector == kBBPropertyVolumeScalar;
             break;
         case kObjectID_Device:
             *outIsSettable = inAddress->mSelector == kAudioDevicePropertyNominalSampleRate || inAddress->mSelector == kBBPropertyHardwareVolume;
@@ -541,7 +544,8 @@ static OSStatus AptX_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, Au
     // Device name, sound data and hardware volume mode create a new CF object on every read (released by the caller), so they must not be created when only the size is asked
     if ((inObjectID == kObjectID_Device && (inAddress->mSelector == kAudioObjectPropertyName || inAddress->mSelector == kBBPropertyAudioData ||
                                             inAddress->mSelector == kBBPropertyHardwareVolume)) ||
-        (inObjectID == kObjectID_PlugIn && inAddress->mSelector == kBBPropertyClientAlive)) {
+        (inObjectID == kObjectID_PlugIn && (inAddress->mSelector == kBBPropertyClientAlive || inAddress->mSelector == kBBPropertyHardwareVolume ||
+                                            inAddress->mSelector == kBBPropertyVolumeScalar))) {
         *outDataSize = sizeof(CFStringRef);
         return noErr;
     }
@@ -597,13 +601,15 @@ static OSStatus GetPlugInProperty(const AudioObjectPropertyAddress *address, UIn
             return noErr;
         }
         case kAudioObjectPropertyCustomPropertyInfoList: {
-            AudioServerPlugInCustomPropertyInfo info = { kBBPropertyClientAlive, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone };
-            if (inDataSize < sizeof(info)) {
-                *outDataSize = 0;
-                return noErr;
-            }
-            memcpy(outData, &info, sizeof(info));
-            *outDataSize = sizeof(info);
+            AudioServerPlugInCustomPropertyInfo list[] = {
+                { kBBPropertyClientAlive, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
+                { kBBPropertyHardwareVolume, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
+                { kBBPropertyVolumeScalar, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
+            };
+            UInt32 count = inDataSize / sizeof(AudioServerPlugInCustomPropertyInfo);
+            if (count > sizeof(list) / sizeof(list[0])) count = sizeof(list) / sizeof(list[0]);
+            memcpy(outData, list, count * sizeof(AudioServerPlugInCustomPropertyInfo));
+            *outDataSize = count * sizeof(AudioServerPlugInCustomPropertyInfo);
             return noErr;
         }
         case kBBPropertyClientAlive: {
@@ -611,6 +617,20 @@ static OSStatus GetPlugInProperty(const AudioObjectPropertyAddress *address, UIn
             CHECK_SIZE(CFPropertyListRef);
             int value = atomic_load(&gPublished) ? 1 : 0;
             *(CFPropertyListRef *)outData = CFNumberCreate(NULL, kCFNumberIntType, &value);
+            *outDataSize = sizeof(CFPropertyListRef);
+            return noErr;
+        }
+        case kBBPropertyHardwareVolume: {
+            CHECK_SIZE(CFPropertyListRef);
+            int value = atomic_load(&gHardwareVolume) ? 1 : 0;
+            *(CFPropertyListRef *)outData = CFNumberCreate(NULL, kCFNumberIntType, &value);
+            *outDataSize = sizeof(CFPropertyListRef);
+            return noErr;
+        }
+        case kBBPropertyVolumeScalar: {
+            CHECK_SIZE(CFPropertyListRef);
+            Float32 value = atomic_load(&gVolumeScalar);
+            *(CFPropertyListRef *)outData = CFNumberCreate(NULL, kCFNumberFloat32Type, &value);
             *outDataSize = sizeof(CFPropertyListRef);
             return noErr;
         }
@@ -987,6 +1007,21 @@ static OSStatus AptX_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioO
 
 #pragma mark Properties: writing
 
+static void SetHardwareVolume(Boolean enabled) {
+    atomic_store(&gHardwareVolume, enabled);
+    NotifyChanged(kObjectID_Device, kBBPropertyHardwareVolume, kAudioObjectPropertyScopeGlobal);
+    NotifyChanged(kObjectID_PlugIn, kBBPropertyHardwareVolume, kAudioObjectPropertyScopeGlobal);
+}
+
+static void SetVolumeScalar(Float32 value) {
+    atomic_store(&gVolumeScalar, value < 0 ? 0 : (value > 1 ? 1 : value));
+    AudioObjectPropertyAddress changed[] = {
+        { kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+        { kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+    };
+    if (gHost) gHost->PropertiesChanged(gHost, kObjectID_Volume_Output, 2, changed);
+}
+
 static OSStatus RequestSampleRate(Float64 rate) {
     for (UInt64 i = 0; i < kSampleRateCount; i++) {
         if (kSampleRates[i] != rate) continue;
@@ -1005,14 +1040,31 @@ static OSStatus AptX_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioO
     if (!inAddress || !inData) return kAudioHardwareIllegalOperationError;
     switch (inObjectID) {
         case kObjectID_PlugIn: {
-            if (inAddress->mSelector != kBBPropertyClientAlive) return kAudioHardwareUnknownPropertyError;
+            if (inAddress->mSelector != kBBPropertyClientAlive && inAddress->mSelector != kBBPropertyHardwareVolume &&
+                inAddress->mSelector != kBBPropertyVolumeScalar) {
+                return kAudioHardwareUnknownPropertyError;
+            }
             CHECK_SIZE(CFPropertyListRef);
             CFPropertyListRef value = *(const CFPropertyListRef *)inData;
-            int alive = 0;
-            if (!value || CFGetTypeID(value) != CFNumberGetTypeID() || !CFNumberGetValue(value, kCFNumberIntType, &alive)) {
-                return kAudioHardwareIllegalOperationError;
+            if (!value || CFGetTypeID(value) != CFNumberGetTypeID()) return kAudioHardwareIllegalOperationError;
+            if (inAddress->mSelector == kBBPropertyClientAlive) {
+                int alive = 0;
+                if (!CFNumberGetValue(value, kCFNumberIntType, &alive)) return kAudioHardwareIllegalOperationError;
+                ClientBeat(inClientProcessID, alive != 0);
+                return noErr;
             }
-            ClientBeat(inClientProcessID, alive != 0);
+            // The volume properties here get past hog mode (the host does not apply it to the plug-in object), so they are for
+            // Blue Bloom only: it changes them for the headphones it streams to, not for whoever holds the device
+            if (!IsActiveClient(inClientProcessID)) return kAudioHardwareIllegalOperationError;
+            if (inAddress->mSelector == kBBPropertyHardwareVolume) {
+                int enabled = 0;
+                if (!CFNumberGetValue(value, kCFNumberIntType, &enabled)) return kAudioHardwareIllegalOperationError;
+                SetHardwareVolume(enabled != 0);
+            } else {
+                Float32 scalar = 0;
+                if (!CFNumberGetValue(value, kCFNumberFloat32Type, &scalar)) return kAudioHardwareIllegalOperationError;
+                SetVolumeScalar(scalar);
+            }
             return noErr;
         }
         case kObjectID_Device:
@@ -1023,8 +1075,7 @@ static OSStatus AptX_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioO
                 if (!value || CFGetTypeID(value) != CFNumberGetTypeID() || !CFNumberGetValue(value, kCFNumberIntType, &enabled)) {
                     return kAudioHardwareIllegalOperationError;
                 }
-                atomic_store(&gHardwareVolume, enabled != 0);
-                NotifyChanged(kObjectID_Device, kBBPropertyHardwareVolume, kAudioObjectPropertyScopeGlobal);
+                SetHardwareVolume(enabled != 0);
                 return noErr;
             }
             if (inAddress->mSelector != kAudioDevicePropertyNominalSampleRate) return kAudioHardwareUnknownPropertyError;
@@ -1061,12 +1112,7 @@ static OSStatus AptX_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioO
             } else {
                 return kAudioHardwareUnknownPropertyError;
             }
-            atomic_store(&gVolumeScalar, value);
-            AudioObjectPropertyAddress changed[] = {
-                { kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
-                { kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
-            };
-            if (gHost) gHost->PropertiesChanged(gHost, kObjectID_Volume_Output, 2, changed);
+            SetVolumeScalar(value);
             return noErr;
         }
         case kObjectID_Mute_Output:

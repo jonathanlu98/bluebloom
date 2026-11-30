@@ -2,6 +2,31 @@
 
 All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0 are pre-releases.
 
+## [1.1.1] - 2026-11-30
+
+This version updates the Blue Bloom audio device. Blue Bloom asks to update it after you open the new version, which needs an administrator password.
+
+### Fixed
+
+- Players in exclusive mode no longer make the headphones disconnect. A player that holds the Blue Bloom device exclusively (hog mode, for example Roon with Exclusive Mode on) sets the device to the track's sample rate, and macOS lets nobody else change it meanwhile. When that rate was one the headphones' codec doesn't take, such as a 96 kHz album into headphones whose best codec stops at 48 kHz, Blue Bloom found no usable codec and handed the headphones back to macOS as the track started. It now keeps streaming and converts the sample rate itself, at the highest quality setting of the macOS converter.
+- The volume is no longer far too low when the headphones connect while a player holds the device exclusively. Blue Bloom could not switch the device to the headphones' amplifier volume then, so the volume was applied twice (about 20 dB too quiet at a typical setting) and stayed that way after the player let go. Needs the updated audio device (driver version 9); with the previous one Blue Bloom corrects the volume as soon as the player lets go.
+
+### Changed
+
+- When another program changes the sample rate of the Blue Bloom device and the headphones would get the same codec and rate anyway, Blue Bloom leaves the device at that rate and converts, instead of closing the stream, setting the rate back and opening the stream again. Changing albums in a player that follows the track's rate no longer interrupts the sound, and a player in exclusive mode keeps the rate it asked for.
+- The Blue Bloom virtual audio device (driver version 9) takes the volume mode and the volume on its plug-in object from Blue Bloom itself, which macOS still allows while another program holds the device exclusively.
+
+### Known issues
+
+- While a player holds the Blue Bloom device exclusively, the Mac's volume keys don't control it (macOS refuses the change); use the player's volume or the headphones' buttons.
+- Settings › Audio shows the output device's sample rate but not that Blue Bloom is converting it.
+- The app is not signed with an Apple Developer ID or notarized. macOS blocks it the first time; allow it in System Settings › Privacy & Security. After each update macOS asks for Bluetooth access again.
+- Connecting was tested on macOS 27 with Focal Bathys and Sony WH-1000XM4 headphones; other headphones may behave differently (#2).
+- While Blue Bloom is connected, other apps can't use the headphones' microphone.
+- After Blue Bloom disconnects them, some headphones (observed with Focal Bathys) can't be reached for 20 to 35 seconds.
+- On Macs with shared Wi-Fi and Bluetooth radios, macOS AWDL discovery (AirDrop/AirPlay) and Bluetooth scans can still cause dropouts unless "Pause AirDrop and AirPlay while streaming" is enabled in Settings › Advanced, and System Settings › Bluetooth still runs Classic inquiry while open (#4, #9).
+- With LDAC, Adaptive can switch back and forth between two bitrates on some headphones (#8).
+
 ## [1.1.0] - 2026-11-20
 
 This version updates the Blue Bloom audio device. Blue Bloom asks to update it after you open the new version, which needs an administrator password.

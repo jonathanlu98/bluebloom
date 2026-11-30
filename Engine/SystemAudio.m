@@ -1,4 +1,6 @@
 #import "SystemAudio.h"
+#import "BBLog.h"
+#import "RateConverter.h"
 #import "VirtualDeviceKeepAlive.h"
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/CATapDescription.h>
@@ -44,6 +46,11 @@ static NSString *StatusText(OSStatus status) {
     dispatch_source_t _pollTimer;
     int64_t _cursor;
     uint64_t _generation;
+    // The rate of the chunks the driver hands out (the device's rate at that moment) and the converter in use while it differs
+    // from _format.mSampleRate; both belong to the fetch thread
+    double _chunkRate;
+    RateConverter *_converter;
+    double _deviceRateAtInit;
 }
 
 - (instancetype)initWithError:(NSString **)error {
@@ -114,7 +121,7 @@ static NSString *StatusText(OSStatus status) {
     return self;
 }
 
-- (instancetype)initWithDeviceUID:(NSString *)uid error:(NSString **)error {
+- (instancetype)initWithDeviceUID:(NSString *)uid sampleRate:(double)outputRate error:(NSString **)error {
     if (!(self = [super init])) return nil;
     // The driver publishes the Blue Bloom device only while a client beats (VirtualDeviceKeepAlive); the app already does, the
     // command-line tool starts here and waits for the device to appear
@@ -145,8 +152,9 @@ static NSString *StatusText(OSStatus status) {
         return nil;
     }
     // Data from the driver is always float32 interleaved stereo (VirtualDeviceProtocol.h)
+    _deviceRateAtInit = rate;
     _format = (AudioStreamBasicDescription){
-        .mSampleRate = rate, .mFormatID = kAudioFormatLinearPCM,
+        .mSampleRate = outputRate > 0 ? outputRate : rate, .mFormatID = kAudioFormatLinearPCM,
         .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked,
         .mBytesPerPacket = 8, .mFramesPerPacket = 1, .mBytesPerFrame = 8, .mChannelsPerFrame = 2, .mBitsPerChannel = 32,
     };
@@ -188,8 +196,10 @@ static NSString *StatusText(OSStatus status) {
 }
 
 - (NSString *)formatDescription {
-    return [NSString stringWithFormat:@"%.0f Hz × %u channels float32%@, from %@", _format.mSampleRate,
-            (unsigned)_format.mChannelsPerFrame, (_format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) ? @", non-interleaved" : @"", _sourceName];
+    NSString *converted = _pollMode && _deviceRateAtInit != _format.mSampleRate
+        ? [NSString stringWithFormat:@" (device at %.0f Hz, converted)", _deviceRateAtInit] : @"";
+    return [NSString stringWithFormat:@"%.0f Hz × %u channels float32%@, from %@%@", _format.mSampleRate,
+            (unsigned)_format.mChannelsPerFrame, (_format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) ? @", non-interleaved" : @"", _sourceName, converted];
 }
 
 - (double)deviceSampleRate {
@@ -205,6 +215,15 @@ static NSString *StatusText(OSStatus status) {
     AudioObjectPropertyAddress address = { kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
     Float64 value = rate;
     return AudioObjectSetPropertyData(_aggregateID, &address, 0, NULL, sizeof(value), &value) == noErr;
+}
+
+- (pid_t)deviceExclusiveOwner {
+    if (!_pollMode) return 0;
+    AudioObjectPropertyAddress address = { kAudioDevicePropertyHogMode, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    pid_t owner = -1;
+    UInt32 size = sizeof(owner);
+    if (AudioObjectGetPropertyData(_aggregateID, &address, 0, NULL, &size, &owner) != noErr) return 0;
+    return owner > 0 && owner != getpid() ? owner : 0;
 }
 
 - (uint64_t)capturedFrames {
@@ -371,9 +390,36 @@ static NSString *StatusText(OSStatus status) {
     if (header.channels == 2 && (size_t)CFDataGetLength(data) >= expected) {
         _generation = header.generation;
         _cursor = (int64_t)(header.startSample + header.frames);
-        [self appendInterleaved:(const float *)(CFDataGetBytePtr(data) + sizeof(header)) frames:header.frames];
+        const float *samples = (const float *)(CFDataGetBytePtr(data) + sizeof(header));
+        // A chunk that does not say its rate is taken to be at the rate this source hands out
+        double chunkRate = header.sampleRate > 0 ? header.sampleRate : _format.mSampleRate;
+        if (chunkRate != _chunkRate) [self chunkRateChanged:chunkRate];
+        if (_chunkRate == _format.mSampleRate) {
+            [self appendInterleaved:samples frames:header.frames];
+        } else {
+            // Without a converter the sound would play at the wrong pitch: nothing is appended then, and the stream carries silence
+            [_converter convert:samples frames:header.frames output:^(const float *converted, size_t frames) {
+                [self appendInterleaved:converted frames:(UInt32)frames];
+            }];
+        }
     }
     CFRelease(data);
+}
+
+// The device's rate differs from the rate this source hands out, or matches it again (fetch thread). A converter is not reused
+// across rate changes: its filter still holds sound from before
+- (void)chunkRateChanged:(double)rate {
+    double output = _format.mSampleRate;
+    BOOL first = _chunkRate == 0;
+    _chunkRate = rate;
+    _converter = rate == output ? nil : [[RateConverter alloc] initWithInputRate:rate outputRate:output];
+    if (rate == output) {
+        if (!first) BBLog(@"Virtual device is at %g kHz again, no longer converting its sample rate", rate / 1000);
+    } else if (_converter) {
+        BBLog(@"Virtual device is at %g kHz, converting to %g kHz for the stream", rate / 1000, output / 1000);
+    } else {
+        BBLog(@"Virtual device is at %g kHz and no converter to %g kHz could be created: the stream stays silent until it is switched back", rate / 1000, output / 1000);
+    }
 }
 
 // The fetch thread writes into the ring buffer (single producer), the same way the IOProc does

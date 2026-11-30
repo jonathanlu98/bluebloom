@@ -16,7 +16,16 @@ enum { kBBPropertyAudioData = 'aptd' };
 
 // Hardware volume mode (CFNumber 0/1, read-write). When 1, the volume control is only for display and sync (Blue Bloom sends it to the headphones' amplifier via AVRCP absolute volume),
 // and the driver no longer attenuates the sound by volume; when 0, software attenuation is applied by volume (the fallback when the headphones' AVRCP channel could not be grabbed). Mute works in both modes.
+// From CFBundleVersion 9 the same property is also on the driver's plug-in object, where only a live client (see
+// kBBPropertyClientAlive) may write it. Blue Bloom writes it there: while another program holds the device exclusively (hog mode,
+// e.g. a player set to exclusive access), macOS refuses every write to the device and its controls from anyone else with '!hog',
+// and the driver would stay in software attenuation on top of the headphones' own volume (2026-11-29, Roon: about 20 dB too quiet)
 enum { kBBPropertyHardwareVolume = 'aptm' };
+
+// The device's volume (CFNumber, float 0–1), on the plug-in object, written by a live client: the same value as the device's
+// volume control, for when that control cannot be written because another program holds the device exclusively. Blue Bloom
+// uses it to show the volume the headphones' buttons set. From CFBundleVersion 9
+enum { kBBPropertyVolumeScalar = 'aptv' };
 
 // Client presence, on the driver's plug-in object (not the device; find it with kAudioHardwarePropertyTranslateBundleIDToPlugIn
 // and kBBPlugInBundleID). CFNumber: Blue Bloom (the app or the command-line tool) writes a nonzero value every

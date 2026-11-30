@@ -13,6 +13,27 @@ static AudioObjectID FindVirtualDevice(void) {
     return device;
 }
 
+// The driver's plug-in object when it takes this volume property there (driver version 9 and later), else kAudioObjectUnknown.
+// Writes to the plug-in object are not refused while another program holds the device exclusively (hog mode); writes to the
+// device and its controls are, with '!hog' (VirtualDeviceProtocol.h)
+static AudioObjectID FindPlugIn(AudioObjectPropertySelector selector) {
+    AudioObjectPropertyAddress address = { kAudioHardwarePropertyTranslateBundleIDToPlugIn, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    CFStringRef bundleID = CFSTR(kBBPlugInBundleID);
+    AudioObjectID plugIn = kAudioObjectUnknown;
+    UInt32 size = sizeof(plugIn);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, sizeof(bundleID), &bundleID, &size, &plugIn) != noErr) return kAudioObjectUnknown;
+    AudioObjectPropertyAddress property = { selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    return plugIn != kAudioObjectUnknown && AudioObjectHasProperty(plugIn, &property) ? plugIn : kAudioObjectUnknown;
+}
+
+static OSStatus WriteNumber(AudioObjectID object, AudioObjectPropertySelector selector, CFNumberType type, const void *value) {
+    AudioObjectPropertyAddress address = { selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    CFNumberRef number = CFNumberCreate(NULL, type, value);
+    OSStatus status = AudioObjectSetPropertyData(object, &address, 0, NULL, sizeof(number), &number);
+    CFRelease(number);
+    return status;
+}
+
 // Find the output volume control among the objects the device owns
 static AudioObjectID FindVolumeControl(AudioObjectID device) {
     AudioObjectPropertyAddress address = { kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
@@ -32,11 +53,16 @@ static AudioObjectID FindVolumeControl(AudioObjectID device) {
     return kAudioObjectUnknown;
 }
 
+static int ScalarToVolume(Float32 scalar);
+
 @implementation VolumeSync {
     AudioObjectID _device;
     AudioObjectID _control;
     AudioObjectPropertyListenerBlock _listener;
+    AudioObjectPropertyListenerBlock _hogListener;
+    BOOL _wantHardwareMode; // what the driver should be in; differs from _hardwareMode while a write to the driver was refused
     BOOL _hardwareMode;
+    BOOL _reportedFailure;
     BOOL _synced;           // whether the Mac volume has been sent over this AVRCP channel yet
     int _lastVolume;        // last volume known to match the headphones (0–127); change notifications caused by writing back to the virtual device equal it, which prevents feedback loops
 }
@@ -50,7 +76,7 @@ static AudioObjectID FindVolumeControl(AudioObjectID device) {
     AudioObjectID device = FindVirtualDevice();
     if (device == kAudioObjectUnknown) return NO;
     if (device == _device && _control != kAudioObjectUnknown) return YES;
-    BOOL wanted = _hardwareMode;
+    BOOL wanted = _wantHardwareMode;
     [self detach];
     _device = device;
     _control = FindVolumeControl(device);
@@ -62,6 +88,11 @@ static AudioObjectID FindVolumeControl(AudioObjectID device) {
     _listener = ^(UInt32 count, const AudioObjectPropertyAddress *addresses) { [weakSelf localVolumeChanged]; };
     AudioObjectPropertyAddress address = { kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
     AudioObjectAddPropertyListenerBlock(_control, &address, dispatch_get_main_queue(), _listener);
+    // With a driver before version 9 the mode cannot be written while another program holds the device exclusively: try again
+    // when it lets go
+    _hogListener = ^(UInt32 count, const AudioObjectPropertyAddress *addresses) { [weakSelf retryHardwareMode]; };
+    AudioObjectPropertyAddress hogAddress = { kAudioDevicePropertyHogMode, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioObjectAddPropertyListenerBlock(_device, &hogAddress, dispatch_get_main_queue(), _hogListener);
     return YES;
 }
 
@@ -70,7 +101,12 @@ static AudioObjectID FindVolumeControl(AudioObjectID device) {
         AudioObjectPropertyAddress address = { kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
         AudioObjectRemovePropertyListenerBlock(_control, &address, dispatch_get_main_queue(), _listener);
     }
+    if (_hogListener && _device != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress address = { kAudioDevicePropertyHogMode, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+        AudioObjectRemovePropertyListenerBlock(_device, &address, dispatch_get_main_queue(), _hogListener);
+    }
     _listener = nil;
+    _hogListener = nil;
     _control = kAudioObjectUnknown;
     _device = kAudioObjectUnknown;
 }
@@ -85,7 +121,10 @@ static AudioObjectID FindVolumeControl(AudioObjectID device) {
 
 - (void)setScalar:(Float32)value {
     AudioObjectPropertyAddress address = { kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-    AudioObjectSetPropertyData(_control, &address, 0, NULL, sizeof(value), &value);
+    if (AudioObjectSetPropertyData(_control, &address, 0, NULL, sizeof(value), &value) == noErr) return;
+    // Refused while another program holds the device exclusively: the driver takes the same value on its plug-in object
+    AudioObjectID plugIn = FindPlugIn(kBBPropertyVolumeScalar);
+    if (plugIn != kAudioObjectUnknown) WriteNumber(plugIn, kBBPropertyVolumeScalar, kCFNumberFloat32Type, &value);
 }
 
 // The driver's own flag. It outlives this object (the app can be force-quit in hardware mode) and starts out off again when
@@ -102,19 +141,38 @@ static AudioObjectID FindVolumeControl(AudioObjectID device) {
 }
 
 - (void)setHardwareMode:(BOOL)enabled {
+    _wantHardwareMode = enabled;
     if (_device == kAudioObjectUnknown) return;
     if ([self driverHardwareMode] == enabled) {
         _hardwareMode = enabled;
         return;
     }
-    AudioObjectPropertyAddress address = { kBBPropertyHardwareVolume, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
     int value = enabled ? 1 : 0;
-    CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &value);
-    OSStatus status = AudioObjectSetPropertyData(_device, &address, 0, NULL, sizeof(number), &number);
-    CFRelease(number);
+    AudioObjectID plugIn = FindPlugIn(kBBPropertyHardwareVolume);
+    OSStatus status = WriteNumber(plugIn != kAudioObjectUnknown ? plugIn : _device, kBBPropertyHardwareVolume, kCFNumberIntType, &value);
     // If the write failed the driver is still in the other mode; keep track of that so volumes are not also sent to the headphones
     _hardwareMode = status == noErr ? enabled : !enabled;
-    BBLog(@"%@ (status %d)", enabled ? @"Volume now handled by the headphones' amplifier, synced with the headphones" : @"Volume back to software attenuation", (int)status);
+    if (status == noErr) {
+        _reportedFailure = NO;
+        BBLog(@"%@", enabled ? @"Volume now handled by the headphones' amplifier, synced with the headphones" : @"Volume back to software attenuation");
+    } else if (!_reportedFailure) {
+        // A refused write is retried at every volume change; say so once
+        _reportedFailure = YES;
+        BBLog(@"Could not switch the driver to %@ (status %d%@)", enabled ? @"the headphones' amplifier volume: it keeps attenuating in software, on top of the headphones' own volume"
+              : @"software attenuation", (int)status,
+              status == kAudioDevicePermissionsError ? @", another program holds the device exclusively; the virtual device needs updating to switch then" : @"");
+    }
+}
+
+// The driver refused the mode earlier (see setHardwareMode:): once it takes it, the headphones' amplifier gets the Mac's volume,
+// as when they connect
+- (void)retryHardwareMode {
+    if (!_wantHardwareMode || _hardwareMode || !_synced || _device == kAudioObjectUnknown) return;
+    [self setHardwareMode:YES];
+    if (!_hardwareMode) return;
+    int volume = ScalarToVolume([self scalar]);
+    _lastVolume = volume;
+    if (_sendVolumeHandler) _sendVolumeHandler(volume);
 }
 
 static int ScalarToVolume(Float32 scalar) {
@@ -148,7 +206,11 @@ static int ScalarToVolume(Float32 scalar) {
 }
 
 - (void)localVolumeChanged {
-    if (!_hardwareMode || !_synced) return;
+    if (!_wantHardwareMode || !_synced) return;
+    if (!_hardwareMode) {
+        [self retryHardwareMode];
+        return;
+    }
     [self setHardwareMode:YES];
     if (!_hardwareMode) return;
     int volume = ScalarToVolume([self scalar]);

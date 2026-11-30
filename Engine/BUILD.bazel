@@ -24,8 +24,10 @@ objc_library(
     ],
 )
 
-# Build the AAC encoder on its own for the round-trip test (tools/codectest:aac_roundtrip)
+# Built on their own for the tests in tools/codectest (aac_roundtrip, rate_converter)
 exports_files([
     "AACEncoder.h",
     "AACEncoder.m",
+    "RateConverter.h",
+    "RateConverter.m",
 ])
