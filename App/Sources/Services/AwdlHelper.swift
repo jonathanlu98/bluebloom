@@ -1,13 +1,13 @@
 // Privileged AWDL helper management and socket client.
 // Installs /Library/PrivilegedHelperTools/app.bluebloom.awdl-helper as a LaunchDaemon (on demand,
 // verified against its build-time designated requirement) and communicates over a Unix stream socket
-// so a crash or quit immediately restores awdl0 up.
+// so a crash or quit immediately restores awdl0 (and nan0, if it was up).
 import Darwin
 import Foundation
 
 enum AwdlHelperManager {
     static let label = "app.bluebloom.awdl-helper"
-    static let expectedVersion = "1"
+    static let expectedVersion = "2"
     static let installDirectory = "/Library/PrivilegedHelperTools"
     static let installedPath = installDirectory + "/" + label
     static let plistPath = "/Library/LaunchDaemons/" + label + ".plist"
@@ -181,7 +181,7 @@ final class AwdlSuppressionClient {
                     let ok = sendCommand(UInt8(ascii: "1"))
                     let changed = ok && !active
                     active = ok
-                    if changed { BBLogMessage("Paused AWDL (AirDrop/AirPlay discovery) while streaming") }
+                    if changed { BBLogMessage("Paused AWDL/NAN (AirDrop/AirPlay discovery) while streaming") }
                 }
             } else {
                 let wasActive = active
@@ -191,7 +191,7 @@ final class AwdlSuppressionClient {
                     fd = -1
                 }
                 active = false
-                if wasActive { BBLogMessage("Restored AWDL") }
+                if wasActive { BBLogMessage("Restored AWDL/NAN") }
             }
             let nowActive = active
             if let completion {
@@ -235,7 +235,7 @@ final class AwdlSuppressionClient {
                 fd = -1
             }
             active = false
-            if wasActive { BBLogMessage("Restored AWDL") }
+            if wasActive { BBLogMessage("Restored AWDL/NAN") }
         }
     }
 

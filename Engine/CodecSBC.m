@@ -35,6 +35,7 @@ static __weak SBCEncoder *gCurrentEncoder;
     NSArray<NSNumber *> *_pools;  // Bitpool of each adaptive tier, high to low
     NSString *_guardKey;
     BitrateAdapter *_adapter;     // Only present when adaptive
+    BOOL _externalAbrClock;       // The streamer ticks _adapter on the wall clock (tickAdaptiveBitrate:queueDepth:); encode leaves it alone
 }
 
 - (instancetype)initWithConfig:(const sbc_a2dp_config *)config minBitpool:(int)minBitpool adaptive:(BOOL)adaptive
@@ -100,6 +101,13 @@ static __weak SBCEncoder *gCurrentEncoder;
     _depth = depth;
 }
 
+// Wall-clock adaptive bitrate (MediaStreamer pump): the adapter keeps its clock running while the media channel is blocked
+- (void)tickAdaptiveBitrate:(double)dt queueDepth:(NSUInteger)depth {
+    _externalAbrClock = YES;
+    _depth = depth;
+    if (_sbc && [_adapter updateWithDepth:depth seconds:dt]) sbc_a2dp_set_bitpool(_sbc, _pools[_adapter.tier].intValue);
+}
+
 - (void)braceFor:(double)seconds {
     [_adapter braceFor:seconds];
 }
@@ -121,8 +129,10 @@ static __weak SBCEncoder *gCurrentEncoder;
         if (error) *error = @"SBC encoder was taken over by a new session";
         return nil;
     }
-    double seconds = (double)sbc_a2dp_pcm_frames_per_packet(_sbc) / _config.sample_rate;
-    if ([_adapter updateWithDepth:_depth seconds:seconds]) sbc_a2dp_set_bitpool(_sbc, _pools[_adapter.tier].intValue);
+    if (!_externalAbrClock) {
+        double seconds = (double)sbc_a2dp_pcm_frames_per_packet(_sbc) / _config.sample_rate;
+        if ([_adapter updateWithDepth:_depth seconds:seconds]) sbc_a2dp_set_bitpool(_sbc, _pools[_adapter.tier].intValue);
+    }
     char message[200] = {0};
     uint8_t *bytes = _packet.mutableBytes;
     int length = sbc_a2dp_encode(_sbc, pcm, bytes + kRTPHeaderBytes, _packet.length - kRTPHeaderBytes, message, sizeof message);

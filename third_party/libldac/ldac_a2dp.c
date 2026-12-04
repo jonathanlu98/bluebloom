@@ -16,6 +16,14 @@ static const unsigned kAbrIntervalMs = 20;
 // ldac_ABR_Proc stores the queue depth in an unsigned char history but accumulates the original value
 // (abr/src/ldacBT_abr.c L197-201); above 255 the sliding sum goes out of sync
 static const int kAbrMaxQueueDepth = 255;
+// Queue depths up to this many packets are handed to ldac_ABR_Proc as 0 (BlueCaster #575). libldac's step-up needs the
+// 0.5 s depth window to sum to exactly 0 (TxQD_Info.sum == 0, abr/src/ldacBT_abr.c L250-263), so the 1-2 packets that
+// normally sit in our queue for a moment (pacing bursts of up to 1.25 packets, the one-packet send buffer, 20 ms timer
+// jitter) keep resetting cntToIncQuality and a recovered link never climbs back. Every immediate step-down threshold
+// starts at 3 or more and is unchanged: thSafety4HQSQ = 2 (TxQD_curr > 2, i.e. >= 3 at HQ/SQ), thDangerousTrend = 4
+// (> 4 and rising), thCritical = 6 (abr/src/ldacBT_abr.c L39-41, L212-232). Only the 0.5 s average rule (> 1.5) no
+// longer fires on a steady 1-2 packet residue, which is the point
+static const int kAbrDepthDeadband = 2;
 // Step-up backoff (see ldac_abr_guard in ldac_a2dp.h)
 static const double kProbeFailSeconds = 3;
 static const double kProbeHoldSeconds = 30;
@@ -33,8 +41,10 @@ struct ldac_a2dp {
     int channel_mode;
     size_t frame_samples;  // per-channel samples per LDAC frame
     unsigned queue_depth;
-    size_t abr_interval_frames, abr_elapsed_frames;
-    double clock;              // encoded audio duration (seconds)
+    size_t abr_interval_frames, abr_elapsed_frames;  // ABR clock driven by ldac_a2dp_encode (encoded audio)
+    double abr_interval_seconds, abr_elapsed_seconds;  // ABR clock driven by ldac_a2dp_tick_abr (wall clock)
+    bool external_abr_clock;   // set by the first ldac_a2dp_tick_abr: from then on encode leaves ABR alone
+    double clock;              // ABR clock (seconds): encoded audio duration, or wall-clock time once ticked externally
     int ceiling;               // step-up backoff, see ldac_abr_guard
     double ceiling_until, backoff;
     int probe_rank;            // tier being tried (-1 none)
@@ -132,6 +142,8 @@ ldac_a2dp *ldac_a2dp_open(int sample_rate, int channel_mode, int quality, size_t
         }
         codec->abr_interval_frames = (size_t)sample_rate * kAbrIntervalMs / 1000;
         codec->abr_elapsed_frames = codec->abr_interval_frames;  // run once on the first tick, as Android does
+        codec->abr_interval_seconds = kAbrIntervalMs / 1000.0;
+        codec->abr_elapsed_seconds = codec->abr_interval_seconds;  // likewise for the wall clock
         codec->ceiling = -1;
         codec->brace_rank = -1;
         codec->backoff = kBackoffInitial;
@@ -271,19 +283,43 @@ static int32_t read_s24(const uint8_t *p) {
     return (int32_t)((uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24) >> 8;
 }
 
+// One 20 ms ABR tick at codec->clock with the latest queue depth
+static int run_abr_tick(ldac_a2dp *codec, char *error, size_t error_size) {
+    if (codec->brace_pending > 0) start_brace(codec);
+    // flagEnable=1: allow ABR to change tier (encoder.cc L353-357)
+    if (ldac_ABR_Proc(codec->bt, codec->abr, codec->queue_depth, 1) < 0) {
+        fail_ldac(error, error_size, "ldac_ABR_Proc failed", codec->bt);
+        return -1;
+    }
+    guard_after_abr(codec);
+    return 0;
+}
+
+int ldac_a2dp_tick_abr(ldac_a2dp *codec, int depth, double dt_seconds, char *error, size_t error_size) {
+    if (!codec->abr) return 0;
+    codec->external_abr_clock = true;
+    ldac_a2dp_set_queue_depth(codec, depth);
+    if (!(dt_seconds > 0)) return 0;
+    double end = codec->clock + dt_seconds;
+    codec->abr_elapsed_seconds += dt_seconds;
+    while (codec->abr_elapsed_seconds >= codec->abr_interval_seconds) {
+        codec->abr_elapsed_seconds -= codec->abr_interval_seconds;
+        // When one call spans several ticks (a late pump), each tick sees the time it fell due, not the end of the span
+        codec->clock = end - codec->abr_elapsed_seconds;
+        if (run_abr_tick(codec, error, error_size) != 0) return -1;
+    }
+    codec->clock = end;
+    return 0;
+}
+
 int ldac_a2dp_encode(ldac_a2dp *codec, const uint8_t *pcm24, uint8_t *out, size_t capacity, size_t *packet_pcm_frames,
                      char *error, size_t error_size) {
     if (packet_pcm_frames) *packet_pcm_frames = 0;
-    if (codec->abr) {
+    // Once ldac_a2dp_tick_abr drives ABR on the wall clock, encoding must not tick it a second time
+    if (codec->abr && !codec->external_abr_clock) {
         if (codec->abr_elapsed_frames >= codec->abr_interval_frames) {
             codec->abr_elapsed_frames -= codec->abr_interval_frames;
-            if (codec->brace_pending > 0) start_brace(codec);
-            // flagEnable=1: allow ABR to change tier (encoder.cc L353-357)
-            if (ldac_ABR_Proc(codec->bt, codec->abr, codec->queue_depth, 1) < 0) {
-                fail_ldac(error, error_size, "ldac_ABR_Proc failed", codec->bt);
-                return -1;
-            }
-            guard_after_abr(codec);
+            if (run_abr_tick(codec, error, error_size) != 0) return -1;
         }
         codec->abr_elapsed_frames += LDACBT_ENC_LSU;
         codec->clock += (double)LDACBT_ENC_LSU / codec->sample_rate;
@@ -331,7 +367,9 @@ int ldac_a2dp_encode(ldac_a2dp *codec, const uint8_t *pcm24, uint8_t *out, size_
 }
 
 void ldac_a2dp_set_queue_depth(ldac_a2dp *codec, int depth) {
-    codec->queue_depth = depth < 0 ? 0 : depth > kAbrMaxQueueDepth ? kAbrMaxQueueDepth : (unsigned)depth;
+    // Deadband first (see kAbrDepthDeadband; also maps negative values to 0), then the history's upper bound
+    if (depth <= kAbrDepthDeadband) depth = 0;
+    codec->queue_depth = depth > kAbrMaxQueueDepth ? kAbrMaxQueueDepth : (unsigned)depth;
 }
 
 int ldac_a2dp_bitrate_kbps(const ldac_a2dp *codec) {

@@ -184,7 +184,8 @@ struct SetupCard: View {
                         if let action = step.action {
                             Button(step.button, action: action)
                                 .controlSize(.small)
-                                .disabled(model.installingDriver && step.id == "driver")
+                                .disabled((model.installingDriver && step.id == "driver")
+                                          || (model.installingAwdlHelper && step.id == "awdlHelper"))
                         }
                     }
                 }
@@ -240,6 +241,12 @@ struct SetupCard: View {
                               symbol: "arrow.down.circle", tint: .blue, button: "Update", action: model.installDriver))
         case .current:
             break
+        }
+        // Informational only: an outdated helper keeps suppressing AWDL, so this neither gates the headline nor playback
+        if model.settings.pauseAWDLWhileStreaming, model.awdlHelperState == .outdated {
+            steps.append(Step(id: "awdlHelper", title: "Update the AWDL helper",
+                              detail: "A newer version comes with this app. Requires an administrator password.",
+                              symbol: "arrow.down.circle", tint: .blue, button: "Update", action: { model.installAwdlHelper() }))
         }
         if model.settings.enabled, model.activeDevice == nil {
             steps.append(Step(id: "device", title: "Pick your headphones", detail: "Click a device below, or add new headphones.",

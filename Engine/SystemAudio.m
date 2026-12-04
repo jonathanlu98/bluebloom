@@ -12,6 +12,38 @@
 // Ring buffer capacity and maximum queue duration: when the queue exceeds the limit the oldest data is dropped, keeping latency to the headphones bounded
 static const double kRingSeconds = 2.0;
 static const double kMaxQueueSeconds = 0.40;
+// What availableFrames keeps once the queue went over kMaxQueueSeconds. Not below kPCMSourceMaxChunkSeconds, so at least
+// one arrival chunk (chunkFrames is clamped to that) stays queued
+static const double kOverflowKeepSeconds = 0.10;
+
+// Chunk size tracking (PCMSource chunkFrames): the producer (IOProc or fetch thread) keeps the sizes of the last kChunkWindow
+// non-empty chunks it received and publishes their 75th percentile. Process taps and apps on the virtual device may hand
+// sound over in IO buffers of 50-85 ms (2400/4096/4800 frames) instead of ~10 ms. A single chunk counts as at most
+// kPCMSourceMaxChunkSeconds, so a burst after a hiccup does not inflate the estimate
+enum { kChunkWindow = 16 };
+
+typedef struct {
+    uint32_t sizes[kChunkWindow];
+    uint32_t count;
+    uint32_t next;
+} ChunkWindow;
+
+// Real-time safe (no allocation, no locks, a 16-entry insertion sort); producer thread only. Returns the new estimate
+static size_t ChunkWindowAdd(ChunkWindow *window, size_t frames, size_t limit) {
+    if (frames > limit) frames = limit;
+    window->sizes[window->next] = (uint32_t)frames;
+    window->next = (window->next + 1) % kChunkWindow;
+    if (window->count < kChunkWindow) window->count++;
+    uint32_t sorted[kChunkWindow];
+    uint32_t count = window->count;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t value = window->sizes[i];
+        uint32_t j = i;
+        for (; j > 0 && sorted[j - 1] > value; j--) sorted[j] = sorted[j - 1];
+        sorted[j] = value;
+    }
+    return sorted[count * 3 / 4];
+}
 
 static NSString *StatusText(OSStatus status) {
     UInt32 code = CFSwapInt32HostToBig((UInt32)status);
@@ -51,6 +83,9 @@ static NSString *StatusText(OSStatus status) {
     double _chunkRate;
     RateConverter *_converter;
     double _deviceRateAtInit;
+    // Recent chunk sizes (producer only) and the published estimate (any thread), see ChunkWindowAdd
+    ChunkWindow _chunkWindow;
+    _Atomic size_t _chunkFrames;
 }
 
 - (instancetype)initWithError:(NSString **)error {
@@ -259,6 +294,9 @@ static NSString *StatusText(OSStatus status) {
     _Atomic uint64_t *read = &_read;
     _Atomic uint64_t *overflow = &_overflow;
     _Atomic uint64_t *lastSound = &_lastSoundTicks;
+    ChunkWindow *chunkWindow = &_chunkWindow;
+    _Atomic size_t *chunkFrames = &_chunkFrames;
+    size_t chunkLimit = (size_t)(kPCMSourceMaxChunkSeconds * _format.mSampleRate);
     atomic_store(&_lastSoundTicks, mach_absolute_time());
     // IO thread: copy only; single-producer single-consumer ring buffer
     OSStatus status = AudioDeviceCreateIOProcIDWithBlock(&_procID, _aggregateID, NULL,
@@ -268,6 +306,8 @@ static NSString *StatusText(OSStatus status) {
                                        : input->mBuffers[0].mDataByteSize / (UInt32)(sizeof(float) * channels);
         const float *left = input->mBuffers[0].mData;
         const float *right = nonInterleaved && input->mNumberBuffers > 1 ? input->mBuffers[1].mData : NULL;
+        // Published before the frames themselves (release store below), so a reader that sees them sees this estimate too
+        if (frames > 0) atomic_store_explicit(chunkFrames, ChunkWindowAdd(chunkWindow, frames, chunkLimit), memory_order_relaxed);
         // Check for sound before checking whether the buffer is full: the buffer fills up while the upper layer has streaming paused, and sound must still be detected then so streaming can resume
         BOOL sound = NO;
         UInt32 samples = nonInterleaved ? frames : frames * channels;
@@ -306,13 +346,21 @@ static NSString *StatusText(OSStatus status) {
     size_t available = (size_t)(head - tail);
     size_t limit = (size_t)(_format.mSampleRate * kMaxQueueSeconds);
     if (available > limit) {
-        // Streaming cannot keep up (link congested): drop the oldest data and bring the queue back down to half the limit
-        size_t skip = available - limit / 2;
+        // Streaming cannot keep up (link congested): drop the oldest data. The dropout has happened anyway, so keep only
+        // kOverflowKeepSeconds (at least one arrival chunk, see there; half the limit at most): keeping half the limit
+        // (200 ms) left more stale audio than a headphone jitter buffer holds (about 170 ms), still to be sent late at
+        // catch-up pace
+        size_t keep = MIN((size_t)(_format.mSampleRate * kOverflowKeepSeconds), limit / 2);
+        size_t skip = available - keep;
         atomic_store_explicit(&_read, tail + skip, memory_order_release);
         _dropped += skip;
         available -= skip;
     }
     return available;
+}
+
+- (size_t)chunkFrames {
+    return atomic_load_explicit(&_chunkFrames, memory_order_relaxed);
 }
 
 - (void)keepRecentOnly {
@@ -333,7 +381,8 @@ static NSString *StatusText(OSStatus status) {
 //   - dropping it: writes blocked for 134-197 ms, the buffer peaked at 117-181 ms and nothing was dropped.
 // The sound captured before START is not played then (it is the onset that set off the resume), but the rest plays without a
 // gap. It also keeps the backlog away from adaptive bitrate: with LDAC (QCY MeloBuds Pro) it was still draining when the
-// queue depth warm-up ended, and two tiers were dropped before the link had carried any audio
+// queue depth warm-up ended, and two tiers were dropped before the link had carried any audio.
+// The chunk size estimate is kept: the device and its IO buffer size are the same before and after
 - (void)dropBacklog {
     uint64_t head = atomic_load_explicit(&_written, memory_order_acquire);
     atomic_store_explicit(&_read, head, memory_order_release);
@@ -393,17 +442,31 @@ static NSString *StatusText(OSStatus status) {
         const float *samples = (const float *)(CFDataGetBytePtr(data) + sizeof(header));
         // A chunk that does not say its rate is taken to be at the rate this source hands out
         double chunkRate = header.sampleRate > 0 ? header.sampleRate : _format.mSampleRate;
-        if (chunkRate != _chunkRate) [self chunkRateChanged:chunkRate];
-        if (_chunkRate == _format.mSampleRate) {
-            [self appendInterleaved:samples frames:header.frames];
-        } else {
-            // Without a converter the sound would play at the wrong pitch: nothing is appended then, and the stream carries silence
-            [_converter convert:samples frames:header.frames output:^(const float *converted, size_t frames) {
-                [self appendInterleaved:converted frames:(UInt32)frames];
-            }];
-        }
+        [self receiveChunk:samples frames:header.frames rate:chunkRate];
     }
     CFRelease(data);
+}
+
+// One chunk fetched from the driver (fetch thread): counted once in the chunk size estimate, then written into the ring
+// buffer, through the converter while the device runs at another rate. The estimate is published before the frames it
+// covers (the release store of _written in appendInterleaved:), as in the IOProc
+- (void)receiveChunk:(const float *)samples frames:(UInt32)frames rate:(double)chunkRate {
+    if (chunkRate != _chunkRate) [self chunkRateChanged:chunkRate];
+    if (frames == 0) return;
+    size_t chunkLimit = (size_t)(kPCMSourceMaxChunkSeconds * _format.mSampleRate);
+    if (_chunkRate == _format.mSampleRate) {
+        atomic_store_explicit(&_chunkFrames, ChunkWindowAdd(&_chunkWindow, frames, chunkLimit), memory_order_relaxed);
+        [self appendInterleaved:samples frames:frames];
+    } else if (_converter) {
+        // The converter hands a chunk out in pieces of at most 4096 frames, so its output arrives as one chunk of the full
+        // converted size, not as the pieces
+        size_t converted = (size_t)llround((double)frames * _format.mSampleRate / _chunkRate);
+        if (converted > 0) atomic_store_explicit(&_chunkFrames, ChunkWindowAdd(&_chunkWindow, converted, chunkLimit), memory_order_relaxed);
+        [_converter convert:samples frames:frames output:^(const float *output, size_t count) {
+            [self appendInterleaved:output frames:(UInt32)count];
+        }];
+    }
+    // Without a converter the sound would play at the wrong pitch: nothing is appended then, and the stream carries silence
 }
 
 // The device's rate differs from the rate this source hands out, or matches it again (fetch thread). A converter is not reused
@@ -412,6 +475,9 @@ static NSString *StatusText(OSStatus status) {
     double output = _format.mSampleRate;
     BOOL first = _chunkRate == 0;
     _chunkRate = rate;
+    // Chunks now arrive at another size (or through the converter); start the window over. The published estimate stays
+    // until the next chunk replaces it
+    memset(&_chunkWindow, 0, sizeof(_chunkWindow));
     _converter = rate == output ? nil : [[RateConverter alloc] initWithInputRate:rate outputRate:output];
     if (rate == output) {
         if (!first) BBLog(@"Virtual device is at %g kHz again, no longer converting its sample rate", rate / 1000);
@@ -422,7 +488,8 @@ static NSString *StatusText(OSStatus status) {
     }
 }
 
-// The fetch thread writes into the ring buffer (single producer), the same way the IOProc does
+// The fetch thread writes into the ring buffer (single producer), the same way the IOProc does. The chunk size estimate is
+// published by receiveChunk:, once per fetched chunk
 - (void)appendInterleaved:(const float *)samples frames:(UInt32)frames {
     if (frames == 0) return;
     BOOL sound = NO;

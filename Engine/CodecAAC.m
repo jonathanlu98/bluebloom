@@ -31,6 +31,7 @@ static const size_t kAACInfoOffset = 2;  // Start of the 6-byte codec informatio
     NSArray<NSNumber *> *_ladder;   // Adaptive tier bitrates (bit/s), high to low
     NSString *_guardKey;
     BitrateAdapter *_adapter;       // Only present when adaptive
+    BOOL _externalAbrClock;         // The streamer ticks _adapter on the wall clock (tickAdaptiveBitrate:queueDepth:); encode leaves it alone
 }
 
 - (instancetype)initWithEncoder:(AACEncoder *)encoder configBitrate:(int)configBitrate bitrate:(int)bitrate limit:(int)limit vbr:(BOOL)vbr
@@ -74,6 +75,14 @@ static const size_t kAACInfoOffset = 2;  // Start of the 6-byte codec informatio
 
 - (void)reportQueueDepth:(NSUInteger)depth {
     _depth = depth;
+}
+
+// Wall-clock adaptive bitrate (MediaStreamer pump): the adapter keeps its clock running while the media channel is blocked;
+// a new tier takes effect from the next AU
+- (void)tickAdaptiveBitrate:(double)dt queueDepth:(NSUInteger)depth {
+    _externalAbrClock = YES;
+    _depth = depth;
+    if ([_adapter updateWithDepth:depth seconds:dt]) [self applyTier];
 }
 
 - (void)braceFor:(double)seconds {
@@ -125,7 +134,7 @@ static const size_t kAACInfoOffset = 2;  // Start of the 6-byte codec informatio
 }
 
 - (NSArray<NSData *> *)encode:(const uint8_t *)pcm error:(NSString **)error {
-    if ([_adapter updateWithDepth:_depth seconds:(double)kAACFrameSamples / _encoder.sampleRate]) [self applyTier];
+    if (!_externalAbrClock && [_adapter updateWithDepth:_depth seconds:(double)kAACFrameSamples / _encoder.sampleRate]) [self applyTier];
     NSArray<NSData *> *elements = [_encoder encodePCM24:pcm error:error];
     if (!elements) return nil;
     NSMutableArray<NSData *> *packets = [NSMutableArray array];

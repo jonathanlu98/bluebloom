@@ -725,9 +725,15 @@ final class AppModel {
         guard !Snapshot.isActive, !installingAwdlHelper else { return }
         installingAwdlHelper = true
         awdlHelperError = nil
+        // Drop any connection to the old daemon first: install() replaces and restarts it, which would leave a dead fd
+        // behind while awdlClient still reports active, so the post-install updateAwdlSuppression() would never reconnect
+        awdlClient.releaseSync()
+        awdlSuppressed = false
         if let error = AwdlHelperManager.install() {
             awdlHelperError = userFacingHelperError(error)
             installingAwdlHelper = false
+            // Install failed or was cancelled: the previous helper (if any) is untouched, so resume suppression with it
+            updateAwdlSuppression()
             return
         }
         waitForAwdlHelper(attempts: 10, enableAfterInstall: enableAfterInstall)
@@ -753,10 +759,11 @@ final class AppModel {
             installingAwdlHelper = false
             if awdlHelperState == .current {
                 if enableAfterInstall { settings.pauseAWDLWhileStreaming = true }
-                updateAwdlSuppression()
             } else {
                 awdlHelperError = String(localized: "The AWDL helper was installed, but didn't start responding. The log has the details.")
             }
+            // Suppression was released before install; reconnect to whatever helper is now usable
+            updateAwdlSuppression()
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
@@ -773,7 +780,8 @@ final class AppModel {
             updateAwdlSuppression()
             return
         }
-        if awdlSuppressed && awdlHelperState == .current {
+        // .outdated counts as usable, as in updateAwdlSuppression()
+        if awdlSuppressed && awdlHelperState != .missing {
             awdlClient.checkActiveConnection { [weak self] alive in
                 guard let self else { return }
                 if !alive {
@@ -797,8 +805,12 @@ final class AppModel {
         }
     }
 
+    // An outdated helper (installed by an earlier release) speaks the same '1'/'0' socket protocol, so it keeps suppressing
+    // AWDL until the user updates it from the menu bar panel's setup card or from Settings (both offer the update for
+    // .outdated). installAwdlHelper() releases the old connection first, so this reconnects to the new daemon afterwards.
+    // If its daemon is not running, setSuppressed reports false and awdlSuppressed stays false
     private func updateAwdlSuppression() {
-        let want = !Snapshot.isActive && settings.pauseAWDLWhileStreaming && status == .streaming && awdlHelperState == .current
+        let want = !Snapshot.isActive && settings.pauseAWDLWhileStreaming && status == .streaming && awdlHelperState != .missing
         awdlClient.setSuppressed(want) { [weak self] active in
             self?.awdlSuppressed = active
         }

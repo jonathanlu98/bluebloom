@@ -1,5 +1,7 @@
 // MediaStreamer: hands PCM to the encoder and writes media packets into the media channel, paced by the sample clock (test tone, file) or by the capture cadence (system audio, virtual device).
-// Runs on its own high-priority serial queue, unaffected by main-thread (UI, signaling) stalls; callbacks return to the main queue.
+// Runs on a dedicated media thread (a pthread of its own, time-constraint real-time policy when the kernel grants it, user-interactive QoS otherwise) that pumps every 2 ms,
+// unaffected by main-thread (UI, signaling) stalls; callbacks return to the main queue. The methods below may be called from any thread other than the media thread;
+// those touching the encoder hold the media thread off between two pumps while they run.
 
 #import <Foundation/Foundation.h>
 #import "A2DPCodec.h"
@@ -23,16 +25,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithSocket:(L2CAPSocket *)socket rate:(double)rate source:(id<PCMSource>)source
                        encoder:(id<A2DPEncoder>)encoder label:(NSString *)label;
 - (void)start;
-// Swap encoders while streaming (same stream, only the encoding parameters change, e.g. LDAC tier, AAC bitrate): factory runs on the streaming queue, and the old encoder is not encoding while it runs
+// Swap encoders while streaming (same stream, only the encoding parameters change, e.g. LDAC tier, AAC bitrate): factory runs on the calling thread with the media thread held off, so the old encoder is not encoding while it runs
 // (only one SBC encoder instance can exist globally; creating a new one invalidates the old one). Packets already encoded and waiting are still sent; RTP sequence numbers and timestamps continue on. If factory returns nil nothing is swapped and this returns NO
 - (BOOL)replaceEncoderWith:(id<A2DPEncoder> _Nullable (^)(void))factory;
-// Have the current encoder switch to new parameters in place (A2DPEncoder applyConfiguration:, run on the streaming queue); returns NO if the encoder does not support it
+// Have the current encoder switch to new parameters in place (A2DPEncoder applyConfiguration:, media thread held off); returns NO if the encoder does not support it
 - (BOOL)applyConfiguration:(CodecConfiguration *)configuration;
-// Have the current encoder adjust to a new effective outgoing MTU in place (A2DPEncoder applyOutMTU:, run on the streaming queue); returns NO if the encoder does not support it
+// Have the current encoder adjust to a new effective outgoing MTU in place (A2DPEncoder applyOutMTU:, media thread held off); returns NO if the encoder does not support it
 - (BOOL)applyOutMTU:(uint16_t)outMTU;
-// On return, nothing more will be sent on the streaming queue (the socket can then be closed safely)
+// Stops and joins the media thread: on return nothing more will be sent (the socket can then be closed safely). Releasing the streamer does the same
 - (void)pause;
-// Has an adaptive encoder hold one tier lower for this long (A2DPEncoder braceFor:, run on the streaming queue)
+// Has an adaptive encoder hold one tier lower for this long (A2DPEncoder braceFor:, media thread held off)
 - (void)braceFor:(double)seconds;
 - (void)logTotals;
 @end

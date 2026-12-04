@@ -1,13 +1,23 @@
 load("@rules_apple//apple:macos.bzl", "macos_command_line_application")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# awdl0 / nan0 suppress and restore logic; interface access is injected so it can be tested without root
+cc_library(
+    name = "managed_interfaces",
+    srcs = ["ManagedInterfaces.c"],
+    hdrs = ["ManagedInterfaces.h"],
+)
 
 cc_library(
     name = "awdl_helper_lib",
     srcs = ["AwdlHelper.c"],
+    deps = [":managed_interfaces"],
 )
 
 # Privileged helper daemon (installed on demand into /Library/PrivilegedHelperTools/):
-# keeps awdl0 down only while Blue Bloom is actively streaming and restores it immediately on pause, stop, or client crash.
+# keeps awdl0 and nan0 (Wi-Fi Aware) down only while Blue Bloom is actively streaming and restores them immediately
+# on pause, stop, or client crash.
 macos_command_line_application(
     name = "BlueBloomAWDLHelper",
     bundle_id = "app.bluebloom.awdl-helper",
@@ -15,4 +25,16 @@ macos_command_line_application(
     minimum_os_version = "14.2",
     visibility = ["//visibility:public"],
     deps = [":awdl_helper_lib"],
+)
+
+# Runs without root: managed interface snapshot / push-down / restore and route message parsing against fake
+# interfaces, plus the socket protocol ('?', '0', --version) of the built helper on a temporary socket path.
+cc_test(
+    name = "awdl_helper_test",
+    size = "small",
+    srcs = ["awdl_helper_test.c"],
+    args = ["$(rootpath :BlueBloomAWDLHelper)"],
+    copts = ["-std=gnu11"],
+    data = [":BlueBloomAWDLHelper"],
+    deps = [":managed_interfaces"],
 )

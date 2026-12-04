@@ -79,7 +79,8 @@ extern CodecID const CodecIDLDAC NS_SWIFT_NAME(ldac);          // @"ldac"
 - (instancetype)initWithCodec:(nullable CodecID)codec name:(NSString *)name sampleRates:(NSArray<NSNumber *> *)rates element:(NSData *)element;
 @end
 
-// Encoder: takes framesPerCall frames of PCM per call and returns zero or more complete media packets. Called only on the streaming thread
+// Encoder: takes framesPerCall frames of PCM per call and returns zero or more complete media packets. Called only on the streaming thread,
+// or by MediaStreamer on the caller's thread while the streaming thread is held off (replaceEncoderWith:, applyConfiguration: etc.)
 @protocol A2DPEncoder <NSObject>
 @property (nonatomic, readonly) size_t framesPerCall;
 // Current target bitrate (kbps); changes with adaptive bitrate
@@ -87,14 +88,21 @@ extern CodecID const CodecIDLDAC NS_SWIFT_NAME(ldac);          // @"ldac"
 // pcm: framesPerCall frames of 24-bit little-endian interleaved stereo (6 bytes per frame). Returns nil with a reason on error
 - (nullable NSArray<NSData *> *)encode:(const uint8_t *)pcm error:(NSString *_Nullable *_Nullable)error;
 @optional
-// Before each encode the streamer reports how many packets are still queued and not yet written to the media channel (for adaptive bitrate)
+// Before each encode the streamer reports how many packets are still queued and not yet written to the media channel (for adaptive bitrate).
+// Only for encoders that do not implement tickAdaptiveBitrate:queueDepth: (the streamer never calls both)
 - (void)reportQueueDepth:(NSUInteger)depth;
+// Adaptive bitrate on the wall clock: the streamer calls this on the streaming thread on every pump (about every 2 ms), also while the
+// media channel is blocked and nothing is encoded, with the wall-clock seconds since the previous call (capped at 0.25) and the current
+// queue depth (packets, as for reportQueueDepth:; 0 during the warm-up after start). An encoder implementing it gets no reportQueueDepth:
+// calls and must no longer advance its adaptive bitrate by encoded audio duration, so congestion step-downs, step-up backoff and braces
+// keep running while the link is stalled
+- (void)tickAdaptiveBitrate:(double)dt queueDepth:(NSUInteger)depth;
 // Adaptive encoders: hold one tier lower for this long, ahead of radio activity known to be coming (BitrateAdapter braceFor:)
 - (void)braceFor:(double)seconds;
 // RTP sequence number and timestamp of the next packet. When the encoder is replaced while streaming (MediaStreamer replaceEncoderWith:) the new encoder continues counting from the old one, so the headphones do not see packet loss or reordering
 @property (nonatomic) uint16_t rtpSequence;
 @property (nonatomic) uint32_t rtpTimestamp;
-// Called on the streaming queue when the media channel cannot take data for several seconds (headphones stopped receiving). If the encoder decides the headphones cannot take the current bitrate, return the highest bitrate (kbps) to use from now on,
+// Called on the streaming thread when the media channel cannot take data for several seconds (headphones stopped receiving). If the encoder decides the headphones cannot take the current bitrate, return the highest bitrate (kbps) to use from now on,
 // otherwise return 0 (e.g. for some codecs the frame length varies with bitrate and the headphones cannot take overly long frames)
 - (double)mediaStalled;
 // When only codec parameters change while streaming (configuration bytes unchanged), first ask the encoder whether it can switch in place: YES means no new encoder is needed (for some codecs a new encoder resets the encoding state)

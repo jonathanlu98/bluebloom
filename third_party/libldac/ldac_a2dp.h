@@ -105,10 +105,23 @@ int ldac_a2dp_encode(ldac_a2dp *codec, const uint8_t *pcm24, uint8_t *out, size_
 // yet handed to L2CAP (btif_a2dp_source.cc L946-953); we should likewise count only packets not yet handed off: the
 // thresholds are low, and 3 or more packets constantly sitting in the queue keep it below SQ all the time.
 // Default thresholds (abr/src/ldacBT_abr.c L39-41, L212-269): ≥6 packets drops one tier (two from HQ/SQ); >4 and more than
-// last time drops one tier; >2 at HQ/SQ drops one tier; a 0.5 s average >1.5 drops one tier; it steps up one tier only after
-// the queue stays completely empty for 2-6 s (longer at higher bitrates, multiplied by up to 4 after consecutive drops);
-// observed recovery from 330 back to 990 after congestion ends takes about 27 s. No effect when not in ABR mode.
+// last time drops one tier; >2 at HQ/SQ drops one tier (thSafety4HQSQ = 2); a 0.5 s average >1.5 drops one tier; it steps
+// up one tier only after the queue stays completely empty for 2-6 s (TxQD_Info.sum == 0 over the 0.5 s window; longer at
+// higher bitrates, multiplied by up to 4 after consecutive drops); observed recovery from 330 back to 990 after congestion
+// ends takes about 27 s. No effect when not in ABR mode.
+// Deadband (BlueCaster #575): a depth of 1 or 2 is passed on as 0. The 1-2 packets that sit in the queue for a moment as
+// part of normal pacing and timer jitter would otherwise keep the window sum above 0 and restart the step-up wait over and
+// over, so a recovered link never climbs back. Every immediate step-down needs 3 or more packets and is unaffected; only
+// the 0.5 s average rule no longer fires on a steady 1-2 packet residue.
 void ldac_a2dp_set_queue_depth(ldac_a2dp *codec, int depth);
+// ABR only: drive ABR on the wall clock instead of by encoded audio. Stores depth (through ldac_a2dp_set_queue_depth, so
+// the deadband applies), advances the ABR clock by dt_seconds and runs one ldac_ABR_Proc tick (with the brace and step-up
+// backoff around it) for every 20 ms that falls due, the first one at once (as Android does). Call it periodically from
+// the thread that encodes, also while nothing is encoded because the media channel is blocked: that is when congestion
+// builds up, and step-downs, the backoff and braces must not freeze then. After the first call ldac_a2dp_encode no longer
+// ticks ABR (no double counting); callers that never call this (offline tests) keep the encode-driven clock.
+// Returns 0, or <0 on error (reason written to error; reopen afterwards). No effect when not in ABR mode.
+int ldac_a2dp_tick_abr(ldac_a2dp *codec, int depth, double dt_seconds, char *error, size_t error_size);
 // Current target bitrate (kbps, including the LDAC frame header, excluding the payload header and RTP header); changes as
 // soon as ABR switches tier, while the actual frame length switches by the next packet at the latest.
 int ldac_a2dp_bitrate_kbps(const ldac_a2dp *codec);
@@ -122,7 +135,7 @@ int ldac_a2dp_bitrate_kbps(const ldac_a2dp *codec);
 // link has improved and the backoff resets (falling down and climbing back to the original tier does not count).
 // While blocked, an ABR step-up is pulled back within the same tick, so no high-bitrate packet is actually encoded.
 // Opening the stream also counts as an attempt: a tier drop within the first 3 s blocks the starting tier the same way.
-// Time is measured in encoded audio duration.
+// Time is measured on the ABR clock: encoded audio duration, or wall-clock time once ldac_a2dp_tick_abr drives it.
 typedef struct {
     int ceiling;       // highest allowed tier (ordered by bitrate: 0 HQ, 1 SQ, 2 Q0, 3 Q1, 4 MQ); < 0 means no limit
     double remaining;  // seconds left to block
@@ -131,7 +144,7 @@ typedef struct {
 } ldac_abr_guard;
 
 // ABR only: ahead of radio activity known to be coming (macOS scans for nearby devices for about 15 s when the user comes back
-// to the Mac), drop one tier at the next ABR tick and stay at or below it for this long (encoded audio duration). Not counted
+// to the Mac), drop one tier at the next ABR tick and stay at or below it for this long (on the ABR clock). Not counted
 // as a failed step-up, so nothing is blocked. Call from the thread that encodes
 void ldac_a2dp_brace(ldac_a2dp *codec, double seconds);
 

@@ -393,6 +393,14 @@ static xpc_object_t DeviceArgs(NSUUID *device) {
     return count == (ssize_t)data.length;
 }
 
+- (ssize_t)sendBytes:(const void *)bytes length:(size_t)length {
+    if (_fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return send(_fd, bytes, length, 0);
+}
+
 - (void)close {
     if (_readSource) {
         dispatch_source_cancel(_readSource);

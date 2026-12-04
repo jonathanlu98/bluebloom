@@ -59,6 +59,9 @@ static Float32 gRing[kRingFrames * kChannels];
 static _Atomic UInt64 gWrittenUntil = 0;
 // Incremented each time IO goes from stopped to started: sample times then count from 0 again, and the fetching side resets its read position accordingly
 static _Atomic UInt64 gGeneration = 0;
+// Frames a fetch skipped because its cursor was more than kBBMaxChunkFrames behind (the client falls too far behind and the
+// oldest part is dropped). Diagnostics only: the chunk header's start already tells the client where its data resumes
+static _Atomic UInt64 gFetchSkippedFrames = 0;
 
 #pragma mark Utilities
 
@@ -825,7 +828,12 @@ static OSStatus GetAudioData(UInt32 qualifierSize, const void *qualifier, UInt32
     UInt64 generation = atomic_load(&gGeneration);
     UInt64 written = atomic_load(&gWrittenUntil);
     UInt64 start = cursor < 0 || (UInt64)cursor > written ? written : (UInt64)cursor;
-    if (written - start > kBBMaxChunkFrames) start = written - kBBMaxChunkFrames;
+    if (written - start > kBBMaxChunkFrames) {
+        UInt64 latest = written - kBBMaxChunkFrames;
+        // Only a client asking for a cursor loses data here; without one (cursor < 0) the latest chunk is what it asked for
+        if (cursor >= 0) atomic_fetch_add_explicit(&gFetchSkippedFrames, latest - start, memory_order_relaxed);
+        start = latest;
+    }
     UInt32 frames = (UInt32)(written - start);
     BBAudioChunkHeader header = { generation, start, frames, kChannels, 0 };
     pthread_mutex_lock(&gStateMutex);
@@ -1187,10 +1195,17 @@ static OSStatus AptX_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObj
         Float32 scalar = atomic_load(&gVolumeScalar);
         Float32 gain = atomic_load(&gMuted) ? 0 : atomic_load(&gHardwareVolume) ? 1 : scalar * scalar;
         UInt64 start = (UInt64)inIOCycleInfo->mOutputTime.mSampleTime;
-        // The timeline skipped ahead (the host skips frames after an IO overload): zero the skipped slots first, so stale data from a ring ago is not fetched
+        // The timeline skipped ahead (the host skips frames after an IO overload): zero the skipped slots first, so stale data from a ring ago is not fetched.
+        // A skip of a whole ring or more leaves every slot stale, so the whole ring is cleared
         UInt64 written = atomic_load(&gWrittenUntil);
-        for (UInt64 t = written; t < start && start - t <= kRingFrames; t++) {
-            for (UInt32 c = 0; c < kChannels; c++) gRing[(t % kRingFrames) * kChannels + c] = 0;
+        if (start > written) {
+            if (start - written >= kRingFrames) {
+                memset(gRing, 0, sizeof(gRing));
+            } else {
+                for (UInt64 t = written; t < start; t++) {
+                    for (UInt32 c = 0; c < kChannels; c++) gRing[(t % kRingFrames) * kChannels + c] = 0;
+                }
+            }
         }
         for (UInt32 i = 0; i < inIOBufferFrameSize; i++) {
             UInt64 slot = (start + i) % kRingFrames;

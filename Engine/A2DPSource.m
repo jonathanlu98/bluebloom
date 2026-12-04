@@ -277,6 +277,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     NSMutableArray<SinkEndpoint *> *_endpoints;
     BOOL _useGetAllCapabilities;
     SinkEndpoint *_chosen;          // Currently configured endpoint
+    BOOL _configuredDelayReporting; // The SET_CONFIGURATION for _configuration carried the Delay Reporting category
     A2DPCodec *_codec;
     NSMutableDictionary<CodecID, NSNumber *> *_failedCodecs;  // Codecs that failed in this session → CodecFallbackReason
     NSMutableSet<NSNumber *> *_unsettableRates;               // Virtual device sample rates tried but not settable (old driver, or the write was refused)
@@ -1096,6 +1097,10 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     bytes[0] = (uint8_t)(label << 4 | kPktSingle << 2 | kMsgCommand);
     bytes[1] = signal & 0x3F;
     if (length) memcpy(bytes + 2, payload, length);
+    if (_pendingReply && signal != kSigAbort) {
+        BBLog(@"Warning: sending %@ while %@ (label %u) still awaits its response; that response will be ignored",
+            SignalName(signal), SignalName(_pendingSignal), _pendingLabel);
+    }
     _pendingLabel = label;
     _pendingSignal = signal;
     _pendingReply = [reply copy];
@@ -1223,25 +1228,51 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             [self respond:signal label:label messageType:kMsgAccept payload:NULL length:0];
             break;
         case kSigStart:
-            [self respond:signal label:label messageType:kMsgAccept payload:NULL length:0];
-            if (_state == SourceStateMediaReady) [self beginStreaming];
-            break;
-        case kSigSuspend:
-            [self respond:signal label:label messageType:kMsgAccept payload:NULL length:0];
-            if (_state == SourceStateStreaming) {
-                [_streamer pause];
-                _state = SourceStateMediaReady;
-                _remoteSuspended = YES;
-                _remoteSuspendSawSilence = !_systemAudio || _systemAudio.secondsSinceSound > 1.0;
-                _suspendedTicks = mach_absolute_time();
-                [self reportStatus:LinkStatusIdle];
-                BBLog(@"Headphones suspended the stream (SUSPEND); waiting for START or new playback");
+        case kSigSuspend: {
+            // START and SUSPEND rejects carry the first failing SEID and the error code (AVDTP 1.3 §8.12.3, §8.15.3)
+            BOOL start = signal == kSigStart;
+            if (length < 1 || seid != kLocalSeid) {
+                uint8_t reject[2] = { (uint8_t)(seid << 2), kErrBadAcpSeid };
+                [self respond:signal label:label messageType:kMsgReject payload:reject length:sizeof(reject)];
+                break;
             }
-            break;
-        case kSigClose:
-        case kSigAbort:
+            if (_state != (start ? SourceStateMediaReady : SourceStateStreaming)) {
+                uint8_t reject[2] = { (uint8_t)(kLocalSeid << 2), kErrBadState };
+                [self respond:signal label:label messageType:kMsgReject payload:reject length:sizeof(reject)];
+                break;
+            }
             [self respond:signal label:label messageType:kMsgAccept payload:NULL length:0];
-            if (signal == kSigAbort && _pendingReply && _pendingSignal == kSigAbort) {
+            if (start) {
+                [self beginStreaming];
+                break;
+            }
+            [_streamer pause];
+            _state = SourceStateMediaReady;
+            _remoteSuspended = YES;
+            _remoteSuspendSawSilence = !_systemAudio || _systemAudio.secondsSinceSound > 1.0;
+            _suspendedTicks = mach_absolute_time();
+            [self reportStatus:LinkStatusIdle];
+            BBLog(@"Headphones suspended the stream (SUSPEND); waiting for START or new playback");
+            break;
+        }
+        case kSigClose:
+            if (length < 1 || seid != kLocalSeid || _state < SourceStateConfigured) {
+                uint8_t error = (length < 1 || seid != kLocalSeid) ? kErrBadAcpSeid : kErrBadState;
+                [self respond:signal label:label messageType:kMsgReject payload:&error length:1];
+                break;
+            }
+            [self respond:signal label:label messageType:kMsgAccept payload:NULL length:0];
+            _endedByPeer = YES;
+            [self stopWithReason:[NSString stringWithFormat:@"Headphones sent %@", SignalName(signal)] exitCode:SourceExitHeadsetBusy];
+            break;
+        case kSigAbort:
+            // ABORT has no reject (AVDTP 1.3 §8.16): one for another SEID is ignored
+            if (length < 1 || seid != kLocalSeid) {
+                BBLog(@"  Ignoring ABORT for SEID %u (ours is %u)", seid, kLocalSeid);
+                break;
+            }
+            [self respond:signal label:label messageType:kMsgAccept payload:NULL length:0];
+            if (_pendingReply && _pendingSignal == kSigAbort) {
                 // We are sending ABORT to reconfigure and the headphones' ABORT crossed it (2026-10-15 05:29:07 Bathys, after
                 // the media channel was refused): the stream is aborted, carry on without waiting for the reply to ours (the
                 // headphones may never send it); a late reply will not match the label and is ignored
@@ -1262,7 +1293,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             [self respond:signal label:label messageType:kMsgReject payload:reject length:sizeof(reject)];
             break;
         }
-        case kSigOpen:
+        case kSigOpen: {
+            // OPEN is mandatory for an ACP, but our stream is only ever configured (and opened) by us as INT, so a peer's
+            // OPEN is never valid in the current state
+            uint8_t error = (length < 1 || seid != kLocalSeid) ? kErrBadAcpSeid : kErrBadState;
+            [self respond:signal label:label messageType:kMsgReject payload:&error length:1];
+            break;
+        }
         case kSigSecurityControl: {
             uint8_t error = kErrNotSupportedCommand;
             [self respond:signal label:label messageType:kMsgReject payload:&error length:1];
@@ -1281,11 +1318,17 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     return [NSData dataWithBytes:sbc length:sizeof(sbc)];
 }
 
+// Delay Reporting: GET_ALL_CAPABILITIES lists it (AVDTP 1.3 §8.8), GET_CAPABILITIES must not (§8.7, the category postdates
+// it), GET_CONFIGURATION only when the stream was configured with it
 - (void)respondElement:(NSData *)element signal:(uint8_t)signal label:(uint8_t)label {
     NSMutableData *reply = [NSMutableData data];
     uint8_t head[] = { kCatMediaTransport, 0, kCatMediaCodec, (uint8_t)element.length };
     [reply appendBytes:head length:sizeof(head)];
     [reply appendData:element];
+    if (signal == kSigGetAllCapabilities || (signal == kSigGetConfiguration && _configuredDelayReporting)) {
+        uint8_t delay[] = { kCatDelayReporting, 0 };
+        [reply appendBytes:delay length:sizeof(delay)];
+    }
     [self respond:signal label:label messageType:kMsgAccept payload:reply.bytes length:reply.length];
 }
 
@@ -1589,6 +1632,7 @@ static NSString *ProcessLabel(pid_t pid) {
         uint8_t delay[] = { kCatDelayReporting, 0 };
         [request appendBytes:delay length:sizeof(delay)];
     }
+    _configuredDelayReporting = endpoint.delayReporting;
     BBLog(@"Configuring SEID %u: %@", endpoint.seid, configuration.summary);
     [self sendCommand:kSigSetConfiguration payload:request.bytes length:request.length reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
         if (messageType != kMsgAccept) {
@@ -1623,6 +1667,7 @@ static NSString *ProcessLabel(pid_t pid) {
             BBLog(@"SET_CONFIGURATION for %@ rejected: %@, moving to the next codec by priority", self->_codec.displayName, BBHex(payload, length));
             self->_failedCodecs[self->_codec.identifier] = @(CodecFallbackRejected);
             self->_configuration = nil;
+            self->_configuredDelayReporting = NO;
             [self configure];
             return;
         }
@@ -1965,6 +2010,7 @@ static const double kQuietPollInterval = 0.02;
         [_mediaSession closeChannel:_uuid psm:kAVDTPPSM];
     }
     _configuration = nil;
+    _configuredDelayReporting = NO;
     uint8_t request = (uint8_t)(_chosen.seid << 2);
     [self sendCommand:kSigAbort payload:&request length:1 timeout:kStallAbortTimeout exitCode:SourceExitStallRecovery reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
         BBLog(@"Media channel stall recovery: ABORT %@, reconfiguring in 0.5 s", MessageTypeName(messageType));
@@ -2257,6 +2303,7 @@ static const double kQuietPollInterval = 0.02;
             self->_media = nil;
             [self->_mediaSession closeChannel:self->_uuid psm:kAVDTPPSM];
             self->_configuration = nil;
+            self->_configuredDelayReporting = NO;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                 self->_commandInFlight = NO;
                 if (self->_stopping) return;

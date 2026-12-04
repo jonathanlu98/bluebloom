@@ -1,4 +1,5 @@
 #import "BBExperiments.h"
+#include <stdatomic.h>
 
 NSString *const BBExperimentsVisibleKey = @"BBShowExperiments";
 
@@ -30,13 +31,29 @@ static double Seconds(NSString *key, double minimum, double fallback) {
     return seconds >= minimum ? seconds : fallback;
 }
 
-@implementation BBExperiments
+@implementation BBExperiments {
+    // Cached for the real-time media thread (BitrateAdapter calls slowABR on every 2 ms ABR tick)
+    _Atomic BOOL _slowABR;
+}
 
 + (BBExperiments *)shared {
     static BBExperiments *shared;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ shared = [BBExperiments new]; });
     return shared;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        atomic_store_explicit(&_slowABR, [Defaults() boolForKey:BBExperimentSlowABRKey], memory_order_relaxed);
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(defaultsDidChange)
+                                                   name:NSUserDefaultsDidChangeNotification object:nil];
+    }
+    return self;
+}
+
+- (void)defaultsDidChange {
+    atomic_store_explicit(&_slowABR, [Defaults() boolForKey:BBExperimentSlowABRKey], memory_order_relaxed);
 }
 
 + (NSArray<NSString *> *)allKeys {
@@ -50,10 +67,14 @@ static double Seconds(NSString *key, double minimum, double fallback) {
 
 + (void)resetAll {
     for (NSString *key in [self allKeys]) [Defaults() removeObjectForKey:key];
+    [[self shared] defaultsDidChange];
 }
 
-- (BOOL)slowABR { return [Defaults() boolForKey:BBExperimentSlowABRKey]; }
-- (void)setSlowABR:(BOOL)value { [Defaults() setBool:value forKey:BBExperimentSlowABRKey]; }
+- (BOOL)slowABR { return atomic_load_explicit(&_slowABR, memory_order_relaxed); }
+- (void)setSlowABR:(BOOL)value {
+    atomic_store_explicit(&_slowABR, value, memory_order_relaxed);
+    [Defaults() setBool:value forKey:BBExperimentSlowABRKey];
+}
 
 - (double)testSuspendAfterSeconds { return [Defaults() doubleForKey:kTestSuspendAfterSecondsKey]; }
 - (void)setTestSuspendAfterSeconds:(double)value { [Defaults() setDouble:value forKey:kTestSuspendAfterSecondsKey]; }

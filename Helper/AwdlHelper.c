@@ -1,15 +1,17 @@
-// Blue Bloom AWDL helper: keeps the macOS peer-to-peer Wi-Fi interface (awdl0) down while Blue Bloom
-// is actively streaming, and restores it as soon as streaming pauses, stops, or the client disconnects.
+// Blue Bloom AWDL helper: keeps the macOS peer-to-peer Wi-Fi interfaces (AWDL awdl0 and Wi-Fi Aware /
+// NAN nan0) down while Blue Bloom is actively streaming, and restores them as soon as streaming pauses,
+// stops, or the client disconnects.
 //
 // Why this exists: on Macs with shared Wi-Fi/Bluetooth radios (notably Apple N1), macOS AWDL discovery
 // hops onto 2.4 GHz (channel 6) even when Wi-Fi is on 5 GHz, starving third-party Classic A2DP streams
-// for 1.5-2.6 s. Because SIOCSIFFLAGS on awdl0 requires root, this small LaunchDaemon performs only
-// that single operation on awdl0, driven by a crash-safe Unix stream socket.
+// for 1.5-2.6 s. On macOS 26 and later, AirPlay discovery also brings up nan0, whose channel sequence
+// sits on 2.4 GHz channel 6 with fast discovery beacons and blocks high-bitrate LDAC for 110-150 ms
+// every ~2 s. Because SIOCSIFFLAGS requires root, this small LaunchDaemon performs only that single
+// operation on these two interfaces, driven by a crash-safe Unix stream socket.
 
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
-#include <net/route.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -23,9 +25,10 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define kHelperVersion "1"
+#include "ManagedInterfaces.h"
+
+#define kHelperVersion "2"
 #define kSocketPath "/var/run/app.bluebloom.awdl-helper.sock"
-#define kInterfaceName "awdl0"
 #define kMaxClients 8
 #define kActivePollTimeoutMs 500
 
@@ -41,20 +44,36 @@ static void HandleSignal(int sig) {
     gRunning = 0;
 }
 
-// Brings awdl0 up or down using SIOCGIFFLAGS / SIOCSIFFLAGS. Returns true on success or if already in state.
-static bool SetAwdlUp(int ioctlFD, bool up) {
+// awdl0 is always restored up, as before. nan0 (Wi-Fi Aware, absent on older macOS) is restored only if it
+// was up when suppression began, so an idle nan0 is never forced up.
+static ManagedInterface gManagedInterfaces[] = {
+    {.name = "awdl0", .restoreAlwaysUp = true, .wasUp = false},
+    {.name = "nan0", .restoreAlwaysUp = false, .wasUp = false},
+};
+#define kManagedInterfaceCount (sizeof(gManagedInterfaces) / sizeof(gManagedInterfaces[0]))
+_Static_assert(kManagedInterfaceCount <= kManagedInterfaceMaxCount, "interface mask is 32 bits");
+
+// InterfaceOps backed by SIOCGIFFLAGS / SIOCSIFFLAGS; ctx points at the AF_INET ioctl socket
+static bool IoctlGetFlags(void *ctx, const char *name, short *flags) {
     struct ifreq ifr;
     memset(&ifr, 0, sizeof(ifr));
-    strlcpy(ifr.ifr_name, kInterfaceName, sizeof(ifr.ifr_name));
-    if (ioctl(ioctlFD, SIOCGIFFLAGS, &ifr) < 0) return false;
-    bool isUp = (ifr.ifr_flags & IFF_UP) != 0;
-    if (isUp == up) return true;
-    if (up) {
-        ifr.ifr_flags |= IFF_UP;
-    } else {
-        ifr.ifr_flags &= ~IFF_UP;
-    }
-    return ioctl(ioctlFD, SIOCSIFFLAGS, &ifr) == 0;
+    strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+    if (ioctl(*(const int *)ctx, SIOCGIFFLAGS, &ifr) < 0) return false;
+    *flags = ifr.ifr_flags;
+    return true;
+}
+
+static bool IoctlSetFlags(void *ctx, const char *name, short flags) {
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+    ifr.ifr_flags = flags;
+    return ioctl(*(const int *)ctx, SIOCSIFFLAGS, &ifr) == 0;
+}
+
+static unsigned int SystemNameToIndex(void *ctx, const char *name) {
+    (void)ctx;
+    return if_nametoindex(name);
 }
 
 static int OpenListenSocket(const char *path) {
@@ -76,7 +95,7 @@ static int OpenListenSocket(const char *path) {
         close(fd);
         return -1;
     }
-    // Non-root GUI/CLI clients connect to send 1-byte '0'/'1'/'?' commands; this daemon only toggles awdl0.
+    // Non-root GUI/CLI clients connect to send 1-byte '0'/'1'/'?' commands; this daemon only toggles awdl0 / nan0.
     chmod(path, 0666);
     if (listen(fd, kMaxClients) < 0) {
         unlink(path);
@@ -94,29 +113,16 @@ static int OpenRouteSocket(void) {
     return fd;
 }
 
-// Drain queued kernel routing messages and return true if awdl0 was reported IFF_UP.
-static bool DrainRouteEventsSawAwdlUp(int routeFD) {
+// Drain queued kernel routing messages and return the mask of managed interfaces reported IFF_UP.
+static uint32_t DrainRouteEvents(int routeFD, const InterfaceOps *ops) {
     uint8_t buf[4096];
-    bool sawUp = false;
-    unsigned int awdlIndex = if_nametoindex(kInterfaceName);
+    uint32_t upMask = 0;
     for (;;) {
         ssize_t n = read(routeFD, buf, sizeof(buf));
         if (n <= 0) break;
-        size_t offset = 0;
-        while (offset + sizeof(struct rt_msghdr) <= (size_t)n) {
-            const struct rt_msghdr *rtm = (const struct rt_msghdr *)(buf + offset);
-            if (rtm->rtm_msglen == 0 || offset + rtm->rtm_msglen > (size_t)n) break;
-            if (rtm->rtm_type == RTM_IFINFO && rtm->rtm_msglen >= sizeof(struct if_msghdr)) {
-                const struct if_msghdr *ifm = (const struct if_msghdr *)rtm;
-                if (awdlIndex == 0) awdlIndex = if_nametoindex(kInterfaceName);
-                if (awdlIndex != 0 && ifm->ifm_index == awdlIndex && (ifm->ifm_flags & IFF_UP)) {
-                    sawUp = true;
-                }
-            }
-            offset += rtm->rtm_msglen;
-        }
+        upMask |= ManagedInterfacesParseRouteMessages(buf, (size_t)n, gManagedInterfaces, kManagedInterfaceCount, ops);
     }
-    return sawUp;
+    return upMask;
 }
 
 static int CountSuppressors(const ClientSlot *clients) {
@@ -160,6 +166,12 @@ int main(int argc, char **argv) {
 
     int ioctlFD = socket(AF_INET, SOCK_DGRAM, 0);
     if (ioctlFD < 0) return 1;
+    const InterfaceOps ops = {
+        .getFlags = IoctlGetFlags,
+        .setFlags = IoctlSetFlags,
+        .nameToIndex = SystemNameToIndex,
+        .ctx = &ioctlFD,
+    };
 
     int listenFD = OpenListenSocket(socketPath);
     if (listenFD < 0) {
@@ -211,9 +223,11 @@ int main(int argc, char **argv) {
             break;
         }
 
-        // Periodic safety check while active in case a routing event was dropped or awdl0 reappeared after wake
+        // Periodic safety check while active in case a routing event was dropped or an interface reappeared after wake
         if (ready == 0) {
-            if (activeSuppressors > 0) SetAwdlUp(ioctlFD, false);
+            if (activeSuppressors > 0) {
+                ManagedInterfacesPushDown(gManagedInterfaces, kManagedInterfaceCount, &ops, kAllManagedInterfaces);
+            }
             continue;
         }
 
@@ -242,8 +256,9 @@ int main(int argc, char **argv) {
 
         // Kernel interface state change notifications
         if (routeIdx >= 0 && (fds[routeIdx].revents & POLLIN)) {
-            if (DrainRouteEventsSawAwdlUp(routeFD) && activeSuppressors > 0) {
-                SetAwdlUp(ioctlFD, false);
+            uint32_t upMask = DrainRouteEvents(routeFD, &ops);
+            if (upMask != 0 && activeSuppressors > 0) {
+                ManagedInterfacesPushDown(gManagedInterfaces, kManagedInterfaceCount, &ops, upMask);
             }
         }
 
@@ -275,15 +290,15 @@ int main(int argc, char **argv) {
 
         int nextSuppressors = CountSuppressors(clients);
         if (activeSuppressors == 0 && nextSuppressors > 0) {
-            SetAwdlUp(ioctlFD, false);
+            ManagedInterfacesBeginSuppression(gManagedInterfaces, kManagedInterfaceCount, &ops);
         } else if (activeSuppressors > 0 && nextSuppressors == 0) {
-            SetAwdlUp(ioctlFD, true);
+            ManagedInterfacesEndSuppression(gManagedInterfaces, kManagedInterfaceCount, &ops);
         }
         activeSuppressors = nextSuppressors;
     }
 
-    // Always restore awdl0 if we were suppressing it when stopped/uninstalled
-    if (activeSuppressors > 0) SetAwdlUp(ioctlFD, true);
+    // Always restore the interfaces if we were suppressing them when stopped/uninstalled
+    if (activeSuppressors > 0) ManagedInterfacesEndSuppression(gManagedInterfaces, kManagedInterfaceCount, &ops);
     for (int i = 0; i < kMaxClients; i++) CloseClient(&clients[i]);
     if (routeFD >= 0) close(routeFD);
     close(listenFD);

@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 
 # libldacdec (MIT, see ldacdec/LICENSE, ldacdec/VERSION): open-source LDAC decoder, used only to verify our bitstream
@@ -104,4 +105,25 @@ cc_binary(
     name = "rate_converter",
     testonly = True,
     deps = [":rate_converter_lib"],
+)
+
+# Live capture streaming test: MediaStreamer fed in Core Audio sized bursts (50-85 ms IO buffers) through SystemAudioSource,
+# writing into a socketpair read by a simulated link (healthy, then throttled and released) → send pacing, queue depth, LDAC
+# ABR and BitrateAdapter (SBC) tier changes, chunk size estimate, file playback. Runs in real time (about 45 s).
+# bazel test //tools/codectest:streamer_pacing or bazel run //tools/codectest:streamer_pacing; exit code is 0 when everything
+# passes. -ObjC keeps the codec classes, which register themselves in +load
+objc_library(
+    name = "streamer_pacing_lib",
+    testonly = True,
+    srcs = ["streamer_pacing.m"],
+    linkopts = ["-ObjC"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "streamer_pacing",
+    size = "medium",
+    # Timing-sensitive: keep other tests from running alongside
+    tags = ["exclusive"],
+    deps = [":streamer_pacing_lib"],
 )

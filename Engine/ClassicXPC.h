@@ -58,6 +58,9 @@ typedef void (^RFCOMMOpenHandler)(int result, uint16_t mtu, uint16_t service16, 
 - (NSString *)describeType;
 // Non-blocking send: returns NO with errno EAGAIN when the buffer is full
 - (BOOL)send:(NSData *)data;
+// Non-blocking send that reports what the kernel took: the byte count (may be short of length), or -1 with errno set
+// (EAGAIN when the buffer is full, EBADF once closed)
+- (ssize_t)sendBytes:(const void *)bytes length:(size_t)length;
 - (void)close;
 
 @end

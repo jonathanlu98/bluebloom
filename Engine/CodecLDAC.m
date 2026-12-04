@@ -42,6 +42,7 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
     int _lastKbps;
     BOOL _adaptive;
     NSString *_guardKey;
+    NSString *_abrError;  // ldac_a2dp_tick_abr failure, reported by the next encode (the tick has no error path of its own)
 }
 
 - (instancetype)initWithRate:(double)rate quality:(NSInteger)quality outMTU:(uint16_t)outMTU guardKey:(NSString *)guardKey
@@ -105,22 +106,19 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
     ldac_a2dp_set_queue_depth(_ldac, (int)MIN(depth, (NSUInteger)255));
 }
 
-// The tier change shows in the next "LDAC adaptive bitrate" log line
-- (void)braceFor:(double)seconds {
-    if (!_adaptive) return;
-    BBLog(@"LDAC adaptive bitrate: bracing for Bluetooth scanning for %.0f s", seconds);
-    ldac_a2dp_brace(_ldac, seconds);
+// Wall-clock ABR (MediaStreamer pump): libldac keeps ticking every 20 ms while the media channel is blocked
+- (void)tickAdaptiveBitrate:(double)dt queueDepth:(NSUInteger)depth {
+    if (!_adaptive || _abrError) return;
+    char message[200] = {0};
+    if (ldac_a2dp_tick_abr(_ldac, (int)MIN(depth, (NSUInteger)255), dt, message, sizeof message) < 0) {
+        _abrError = [NSString stringWithFormat:@"LDAC adaptive bitrate error: %s", message];
+        return;
+    }
+    [self logAdaptiveBitrateChanges];
 }
 
-- (NSArray<NSData *> *)encode:(const uint8_t *)pcm error:(NSString **)error {
-    char message[200] = {0};
-    size_t packetFrames = 0;
-    uint8_t *payload = _payload.mutableBytes;
-    int length = ldac_a2dp_encode(_ldac, pcm, payload + kRTPHeaderBytes, _payload.length - kRTPHeaderBytes, &packetFrames, message, sizeof message);
-    if (length < 0) {
-        if (error) *error = [NSString stringWithFormat:@"LDAC encoding error: %s", message];
-        return nil;
-    }
+// Tier changes and blocked step-ups, from whichever call ran the ABR tick (encode or tickAdaptiveBitrate)
+- (void)logAdaptiveBitrateChanges {
     int kbps = ldac_a2dp_bitrate_kbps(_ldac);
     if (kbps != _lastKbps) {
         BBLog(@"LDAC adaptive bitrate: %d → %d kbps", _lastKbps, kbps);
@@ -131,6 +129,29 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
     if (ldac_a2dp_take_abr_block(_ldac, &blockedKbps, &blockedSeconds)) {
         BBLog(@"LDAC adaptive bitrate: link cannot sustain %d kbps, not retrying this tier for %.0f s", blockedKbps, blockedSeconds);
     }
+}
+
+// The tier change shows in the next "LDAC adaptive bitrate" log line
+- (void)braceFor:(double)seconds {
+    if (!_adaptive) return;
+    BBLog(@"LDAC adaptive bitrate: bracing for Bluetooth scanning for %.0f s", seconds);
+    ldac_a2dp_brace(_ldac, seconds);
+}
+
+- (NSArray<NSData *> *)encode:(const uint8_t *)pcm error:(NSString **)error {
+    if (_abrError) {
+        if (error) *error = _abrError;
+        return nil;
+    }
+    char message[200] = {0};
+    size_t packetFrames = 0;
+    uint8_t *payload = _payload.mutableBytes;
+    int length = ldac_a2dp_encode(_ldac, pcm, payload + kRTPHeaderBytes, _payload.length - kRTPHeaderBytes, &packetFrames, message, sizeof message);
+    if (length < 0) {
+        if (error) *error = [NSString stringWithFormat:@"LDAC encoding error: %s", message];
+        return nil;
+    }
+    [self logAdaptiveBitrateChanges];
     if (length == 0) return @[];
     A2DPWriteRTPHeader(payload, _sequence++, _timestamp, kLdacSSRC, NO);
     _timestamp += (uint32_t)packetFrames;

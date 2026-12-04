@@ -2,6 +2,37 @@
 
 All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0 are pre-releases.
 
+## [1.1.2] - 2026-12-04
+
+This version updates the Blue Bloom audio device (driver version 10) and, if you use "Pause AirDrop and AirPlay while streaming", the optional AWDL helper (version 2). Blue Bloom prompts to update them in the menu bar panel after you open the new version, which needs an administrator password.
+
+### Fixed
+
+- Repeated popping, dropouts and spurious LDAC adaptive bitrate step-downs when Core Audio delivers audio in large 50–85 ms IO buffers (2400–4800 frames). Blue Bloom now tracks the arrival chunk size dynamically (including resampled chunks), paces live capture sends smoothly with a token bucket (`1.05x` nominal, `1.15x` gentle catch-up) instead of flushing whole bursts at once, and trims overflow to 100 ms so stale audio does not overfill headphone jitter buffers (#11).
+- Periodic 100–150 ms dropouts on Macs with shared Wi-Fi and Bluetooth radios caused by Wi-Fi Aware (`nan0`) activating on 2.4 GHz channel 6 even when AirDrop and Handoff are turned off. The optional AWDL helper (version 2) now suppresses `nan0` alongside `awdl0` while streaming and restores `nan0` only if it was up beforehand. Upgrading users with helper version 1 keep `awdl0` suppressed until they update, and the menu bar setup card now shows a one-click Update prompt when AWDL suppression is enabled and the helper is outdated.
+- Adaptive bitrate freezing while the media channel is blocked: LDAC, SBC and AAC now advance adaptive bitrate on wall-clock time during stalls, so congestion step-downs, step-up backoff timers and scan braces stay accurate.
+- LDAC adaptive bitrate failing to recover back to higher tiers under normal 1–2 packet pacing jitter: queue depths up to 2 packets are now treated as a deadband so brief residue does not reset the step-up window while all immediate step-down thresholds (`>= 3` packets) stay unchanged.
+- Float-to-24-bit PCM conversion now scales by `2^23` (8388608) with `NaN` mapped to silence so all 16-bit and 24-bit integer code values round-trip bit-exact through Core Audio float32.
+- Hardened media socket writes to verify `SO_SNDBUF`/`SO_SNDLOWAT` and queue only the unwritten tail on a partial write instead of re-sending already-written prefix bytes.
+- Tightened AVDTP ACP handling to validate SEID and state on `START`, `SUSPEND`, `CLOSE`, `ABORT` and `OPEN`, and to echo Delay Reporting in `GET_ALL_CAPABILITIES` and in `GET_CONFIGURATION` when configured.
+- The Blue Bloom virtual audio device (driver version 10) now clears the entire ring buffer after a timeline jump longer than one ring so stale audio from a previous cycle cannot be read.
+
+### Changed
+
+- Media streaming now runs on a dedicated real-time `pthread` (`THREAD_TIME_CONSTRAINT_POLICY`, falling back to user-interactive QoS if refused by the kernel) rather than a shared GCD queue timer, reducing scheduling jitter under load.
+
+### Known issues
+
+- While a player holds the Blue Bloom device exclusively, macOS moves the Mac's sound output to another device (the built-in speakers, say): other apps and alerts play there, and the volume keys act on that device. Change the headphones' volume with the player's volume or the headphones' buttons.
+- When Blue Bloom converts the sample rate, the player still reports its own output as lossless at the track's rate, and Settings › Audio shows the device's rate; neither shows the conversion.
+- Exclusive mode was tested with Roon; other players may behave differently.
+- The app is not signed with an Apple Developer ID or notarized. macOS blocks it the first time; allow it in System Settings › Privacy & Security. After each update macOS asks for Bluetooth access again.
+- Connecting was tested on macOS 27 with Focal Bathys and Sony WH-1000XM4 headphones; other headphones may behave differently (#2).
+- While Blue Bloom is connected, other apps can't use the headphones' microphone.
+- After Blue Bloom disconnects them, some headphones (observed with Focal Bathys) can't be reached for 20 to 35 seconds.
+- On Macs with shared Wi-Fi and Bluetooth radios, macOS AWDL/Wi-Fi Aware discovery (AirDrop/AirPlay) and Bluetooth scans can still cause dropouts unless "Pause AirDrop and AirPlay while streaming" is enabled in Settings › Advanced, and System Settings › Bluetooth still runs Classic inquiry while open (#4, #9).
+- With LDAC, Adaptive can switch back and forth between two bitrates on some headphones (#8).
+
 ## [1.1.1] - 2026-11-30
 
 This version updates the Blue Bloom audio device. Blue Bloom asks to update it after you open the new version, which needs an administrator password.
@@ -18,8 +49,9 @@ This version updates the Blue Bloom audio device. Blue Bloom asks to update it a
 
 ### Known issues
 
-- While a player holds the Blue Bloom device exclusively, the Mac's volume keys don't control it (macOS refuses the change); use the player's volume or the headphones' buttons.
-- Settings › Audio shows the output device's sample rate but not that Blue Bloom is converting it.
+- While a player holds the Blue Bloom device exclusively, macOS moves the Mac's sound output to another device (the built-in speakers, say): other apps and alerts play there, and the volume keys act on that device. Change the headphones' volume with the player's volume or the headphones' buttons.
+- When Blue Bloom converts the sample rate, the player still reports its own output as lossless at the track's rate, and Settings › Audio shows the device's rate; neither shows the conversion.
+- Exclusive mode was tested with Roon; other players may behave differently.
 - The app is not signed with an Apple Developer ID or notarized. macOS blocks it the first time; allow it in System Settings › Privacy & Security. After each update macOS asks for Bluetooth access again.
 - Connecting was tested on macOS 27 with Focal Bathys and Sony WH-1000XM4 headphones; other headphones may behave differently (#2).
 - While Blue Bloom is connected, other apps can't use the headphones' microphone.
