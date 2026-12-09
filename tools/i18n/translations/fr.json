@@ -37,7 +37,6 @@
   "Audio Device": "Périphérique audio",
   "Automatic": "Automatique",
   "Automatic (best available)": "Automatique (meilleur disponible)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC ou aptX). Sinon, macOS le garde.",
   "Balanced · %@": "Équilibré · %@",
   "Battery": "Batterie",
   "Before you start, here's what Blue Bloom does on your Mac.": "Avant de commencer, voici ce que Blue Bloom fait sur votre Mac.",
@@ -278,5 +277,8 @@
   "Headphone buttons as media keys": "Boutons du casque comme touches multimédia",
   "In a call through macOS": "En appel via macOS",
   "Use the headphones for calls": "Utiliser le casque pour les appels",
-  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Tant qu’une app utilise un micro, Blue Bloom confie le casque à macOS pour que l’appel utilise son micro, puis le reprend 5 s après l’appel."
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Tant qu’une app utilise un micro, Blue Bloom confie le casque à macOS pour que l’appel utilise son micro, puis le reprend 5 s après l’appel.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC ou aptX). Sinon, macOS le garde.",
+  "Experimental": "Expérimental",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "Expérimental : vérifié avec l’encodeur de référence, mais pas encore testé avec un vrai casque. S’il ne fonctionne pas, désactivez-le dans Priorité."
 }

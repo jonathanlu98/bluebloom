@@ -37,7 +37,6 @@
   "Audio Device": "Audiogerät",
   "Automatic": "Automatisch",
   "Automatic (best available)": "Automatisch (bestes verfügbares)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "Automatisch: Blue Bloom übernimmt, wenn die Kopfhörer einen besseren Codec als macOS unterstützen (LDAC oder aptX). Sonst bleiben sie bei macOS.",
   "Balanced · %@": "Ausgewogen · %@",
   "Battery": "Batterie",
   "Before you start, here's what Blue Bloom does on your Mac.": "Bevor du loslegst: Das macht Blue Bloom auf deinem Mac.",
@@ -278,5 +277,8 @@
   "Headphone buttons as media keys": "Kopfhörertasten als Medientasten",
   "In a call through macOS": "Im Anruf über macOS",
   "Use the headphones for calls": "Kopfhörer für Anrufe verwenden",
-  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Solange eine App ein Mikrofon verwendet, übergibt Blue Bloom die Kopfhörer an macOS, damit der Anruf ihr Mikrofon nutzt, und übernimmt sie 5 s nach dem Anruf wieder."
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Solange eine App ein Mikrofon verwendet, übergibt Blue Bloom die Kopfhörer an macOS, damit der Anruf ihr Mikrofon nutzt, und übernimmt sie 5 s nach dem Anruf wieder.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automatisch: Blue Bloom übernimmt, wenn die Kopfhörer einen besseren Codec als macOS unterstützen (LDAC, LHDC oder aptX). Sonst bleiben sie bei macOS.",
+  "Experimental": "Experimentell",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "Experimentell: mit dem Referenz-Encoder abgeglichen, aber noch nicht mit echten Kopfhörern getestet. Wenn er nicht funktioniert, schalte ihn unter „Priorität“ aus."
 }
