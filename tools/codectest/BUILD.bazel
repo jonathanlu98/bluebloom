@@ -127,3 +127,20 @@ cc_test(
     tags = ["exclusive"],
     deps = [":streamer_pacing_lib"],
 )
+
+# AVRCP frame test: AvrcpController on one end of a socketpair, the test playing the headphones on the other → button presses
+# (PASS THROUGH), the headphones' vendor-dependent commands and notifications, the volume subscription, stream framing.
+# No Bluetooth involved; takes about 2 s. bazel test //tools/codectest:avrcp_frames or bazel run //tools/codectest:avrcp_frames;
+# exit code is 0 when everything passes
+objc_library(
+    name = "avrcp_frames_lib",
+    testonly = True,
+    srcs = ["avrcp_frames.m"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "avrcp_frames",
+    size = "small",
+    deps = [":avrcp_frames_lib"],
+)
