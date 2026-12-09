@@ -32,6 +32,10 @@ static const double kWiFiCheckInterval = 5.0;
 // A request unanswered this long no longer holds back the next one
 static const NSUInteger kRaceSessions = 6;
 static const double kRaceInterval = 0.04;
+// Once streaming with the AVRCP and HFP channels held (or given up on for now), nothing needs a 40 ms reaction: tick at this
+// interval instead. Before, the 40 ms timer woke the main thread 25 times a second for the whole session. A channel we held
+// that drops gets the 40 ms race again, so macOS cannot take it back first (review of PR #13, 2026-12-10)
+static const double kRaceIdleInterval = 0.5;
 static const double kSignalRequestStuckSeconds = 2;
 // Result of a channel request when there is no link: bluetoothd refuses it itself within about a millisecond, nothing goes over the air
 static const int kNoLinkResult = 1804;
@@ -213,6 +217,8 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     uint8_t _handsfreeChannel;
     HandsfreeGateway *_gateway;
     BOOL _handsfreeLost;
+    BOOL _handsfreeGrabbed;           // Held at some point since the last reset
+    uint64_t _handsfreeDroppedTicks;  // When the HFP channel we held last closed
     NSUInteger _handsfreeAttempts;
     NSUInteger _handsfreeBusyStreak;
     uint64_t _handsfreeLookupTicks;
@@ -234,6 +240,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     ClassicSession *_mediaSession;
     ClassicSession *_signalSession;
     dispatch_source_t _raceTimer;
+    BOOL _raceTimerIdle;
     NSUInteger _round;
     uint64_t _roundDeadline;
     uint64_t _roundStartTicks;
@@ -486,6 +493,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 - (void)startRoundPagingAfter:(double)pageDelay {
     _round++;
     _state = SourceStateConnecting;
+    [self updateRaceTimerRate];
     _passiveRound = pageDelay < 0;
     _awaitingLinkDown = _passiveRound;
     _linkStateKnown = NO;
@@ -568,6 +576,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     _inPlace = YES;
     _state = SourceStateConnecting;
+    [self updateRaceTimerRate];
     [self linkReady:@"taken over in place"];
 }
 
@@ -737,6 +746,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     BBLog(@"Grabbed the HFP channel: RFCOMM %u, request #%lu (earlier failures %@), MTU %u", _handsfreeChannel, (unsigned long)_handsfreeAttempts,
         _handsfreeRefusals.count ? _handsfreeRefusals : @"none", mtu);
+    _handsfreeGrabbed = YES;
     _gateway = [[HandsfreeGateway alloc] initWithSocket:[[L2CAPSocket alloc] initWithFD:fd outMTU:mtu]];
     _gateway.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
     __weak typeof(self) weakSelf = self;
@@ -751,6 +761,9 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         if (!strongSelf) return;
         BBLog(@"HFP channel closed");
         strongSelf->_gateway = nil;
+        strongSelf->_handsfreeDroppedTicks = mach_absolute_time();
+        // Race for it again at once, before macOS takes it
+        [strongSelf updateRaceTimerRate];
         // From now on battery level goes to macOS (if it connects HFP); our value is void
         if (strongSelf->_batteryPercent >= 0) {
             strongSelf->_batteryPercent = -1;
@@ -766,6 +779,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         [_handsfreeSession closeRFCOMM:_uuid channel:_handsfreeChannel];
     }
     _handsfreeLost = NO;
+    _handsfreeGrabbed = NO;
+    _handsfreeDroppedTicks = 0;
     _handsfreeBusyStreak = 0;
 }
 
@@ -829,6 +844,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         BBLog(@"AVRCP channel closed");
         strongSelf->_avrcp = nil;
         if (strongSelf->_remoteVolumeHandler) strongSelf->_remoteVolumeHandler(-1);
+        [strongSelf updateRaceTimerRate];
     };
     [_avrcp start];
 }
@@ -871,6 +887,26 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     if (_inPlace && !_signal) return;
     [self avrcpTick];
     [self handsfreeTick];
+    [self updateRaceTimerRate];
+}
+
+// Fast while connecting or setting up the stream, or while a channel still waits to be grabbed; slow otherwise
+- (void)updateRaceTimerRate {
+    if (!_raceTimer) return;
+    // HFP: held, given up on, or never grabbed and still missing 10 s after the link came up (headphones without HFP, or
+    // macOS holds it from the start: the retries then go on at the slow rate). One we held that dropped races at 40 ms again
+    // until it is grabbed back, given up on (macOS took it: kHandsfreeBusyLimit busy refusals in a row) or 10 s have passed
+    uint64_t raceFrom = _handsfreeGrabbed ? _handsfreeDroppedTicks : _linkTicks;
+    BOOL handsfreeSettled = _gateway || _handsfreeLost || !_handsfreeSession.ready ||
+                            (raceFrom && BBTicksToSeconds(mach_absolute_time() - raceFrom) > 10);
+    // AVRCP: held or given up on; one that dropped (neither) keeps the timer fast the same way
+    BOOL settled = (_state == SourceStateMediaReady || _state == SourceStateStreaming) && (_avrcp || _avrcpLost || !_avrcpSession.ready) &&
+                   handsfreeSettled && !_stopping;
+    if (settled == _raceTimerIdle) return;
+    _raceTimerIdle = settled;
+    double interval = settled ? kRaceIdleInterval : kRaceInterval;
+    dispatch_source_set_timer(_raceTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), (uint64_t)(interval * NSEC_PER_SEC),
+                              settled ? 50 * NSEC_PER_MSEC : NSEC_PER_MSEC);
 }
 
 // Whether a passive round may send a request now: only when the link was just seen down, so a request reaches the headphones
@@ -2074,7 +2110,9 @@ static const double kQuietPollInterval = 0.02;
 
     // Playback status reported to the headphones: streaming and sound within the last 1 s
     _avrcp.playing = _state == SourceStateStreaming && quiet < 1;
-    if (_state == SourceStateMediaReady && (_idleSuspended || _remoteSuspended)) [_systemAudio keepRecentOnly];
+    BOOL suspended = _state == SourceStateMediaReady && (_idleSuspended || _remoteSuspended);
+    if (suspended) [_systemAudio keepRecentOnly];
+    _systemAudio.lowPower = suspended;
     if (_state == SourceStateMediaReady && _remoteSuspended && quiet > 1.0) _remoteSuspendSawSilence = YES;
     if (!testMode && !_testFinished) {
         if (_state == SourceStateStreaming && quiet > kIdleSuspendSeconds) {

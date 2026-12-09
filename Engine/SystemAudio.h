@@ -39,6 +39,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)keepRecentOnly;
 // Discards everything captured so far (not counted as dropped); called when a stream starts or resumes, see the implementation
 - (void)dropBacklog;
+// Virtual device mode: new sound is announced through dataHandler, so the streamer can wait for it instead of checking the buffer every 2 ms
+@property (nonatomic, readonly) BOOL signalsData;
+// Virtual device mode: called on the fetch thread after every fetch that brought new frames (after they are readable); nil to stop.
+// Keep it short: it runs between two fetches
+@property (atomic, copy, nullable) void (^dataHandler)(void);
+// While the stream is suspended (silence), fetch from the virtual device every 100 ms instead of every 20 ms: only the onset of
+// sound has to be noticed then, and the idle check that resumes the stream runs every 200 ms anyway
+@property (nonatomic) BOOL lowPower;
 
 @end
 

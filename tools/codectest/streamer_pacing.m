@@ -11,14 +11,19 @@
 // once). The dedicated media thread: its name and time-constraint policy (and no other thread's), and a lifecycle stress
 // run (start/pause/replaceEncoderWith:/braceFor: from several threads, streams failing or finishing and released without
 // a pause) with no deadlock, hang or leftover thread. PutS24 bit-exact for every 16-bit and 24-bit code value (with clipping
-// and NaN), and media packets the socket takes only part of going out exactly once, byte for byte.
+// and NaN), and media packets the socket takes only part of going out exactly once, byte for byte. The event-driven path
+// of the virtual device (SystemAudioSource signalsData / dataHandler): the same healthy-link checks with the media thread
+// sleeping between arrivals, far fewer wakeups than the 2 ms grid, the handler installed at start and removed at pause, and
+// streaming going on at the idle limit when the fetch never announces anything.
 // bazel run //tools/codectest:streamer_pacing (or bazel test); exit code is 0 when everything passes.
 // STREAMER_TEST_VERBOSE=1 also prints the engine log; STREAMER_TEST_ONLY=<substring> runs only matching scenarios.
 //
 // The SystemAudioSource is used on its virtual device path without the device: it is created without opening anything,
 // its format and ring buffer are set up through the runtime, and a producer thread stands in for the fetch thread, handing
 // chunks to receiveChunk:frames:rate: the way poll does. Everything after that (rate conversion, chunk size estimate, ring
-// buffer, availableFrames trimming, read) is the production code.
+// buffer, availableFrames trimming, read) is the production code. For the event-driven scenarios a subclass says it
+// signals new data (signalsData is the device's poll mode, never set without a device) and the producer calls dataHandler
+// after each chunk, as poll does after each fetch that brought frames.
 
 #import <Foundation/Foundation.h>
 #import <CoreAudio/CoreAudio.h>
@@ -28,6 +33,7 @@
 #include <mach/thread_policy.h>
 #include <math.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -106,8 +112,8 @@ static void *IvarAddress(id object, const char *name, const char *encodingPrefix
     return (uint8_t *)(__bridge void *)object + ivar_getOffset(ivar);
 }
 
-static SystemAudioSource *MakeCaptureSource(double rate) {
-    SystemAudioSource *source = [SystemAudioSource new];
+static SystemAudioSource *MakeCaptureSourceOfClass(Class sourceClass, double rate) {
+    SystemAudioSource *source = [sourceClass new];
     AudioStreamBasicDescription *format = IvarAddress(source, "_format", "{AudioStreamBasicDescription=");
     *format = (AudioStreamBasicDescription){
         .mSampleRate = rate, .mFormatID = kAudioFormatLinearPCM,
@@ -120,10 +126,70 @@ static SystemAudioSource *MakeCaptureSource(double rate) {
     return source;
 }
 
+static SystemAudioSource *MakeCaptureSource(double rate) {
+    return MakeCaptureSourceOfClass(SystemAudioSource.class, rate);
+}
+
+// The virtual device path: new sound is announced through dataHandler, so MediaStreamer sleeps between arrivals (with
+// signals NO it stays on the 2 ms grid, for comparison). Also counts the media thread's wakeups, its availableFrames calls
+// more than 0.5 ms apart (one pump asks several times in a row), and the empty ones: no frame read before the next
+@interface SignalingCaptureSource : SystemAudioSource
+@property (nonatomic) BOOL signals;
+@property (nonatomic, readonly) uint64_t wakeups;
+@property (nonatomic, readonly) uint64_t emptyWakeups;
+@end
+
+@implementation SignalingCaptureSource {
+    // Media thread only
+    uint64_t _lastAskTicks;
+    BOOL _readSinceWakeup;
+    _Atomic uint64_t _wakeups;
+    _Atomic uint64_t _emptyWakeups;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) _signals = YES;
+    return self;
+}
+
+- (BOOL)signalsData { return _signals; }
+
+- (uint64_t)wakeups { return atomic_load(&_wakeups); }
+- (uint64_t)emptyWakeups { return atomic_load(&_emptyWakeups); }
+
+static BOOL OnMediaThread(void) {
+    char name[64] = "";
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    return strcmp(name, "bluebloom.media") == 0;
+}
+
+- (size_t)availableFrames {
+    if (OnMediaThread()) {
+        uint64_t now = mach_absolute_time();
+        if (now - _lastAskTicks > BBSecondsToTicks(0.0005)) {
+            if (_lastAskTicks && !_readSinceWakeup) atomic_fetch_add(&_emptyWakeups, 1);
+            atomic_fetch_add(&_wakeups, 1);
+            _readSinceWakeup = NO;
+        }
+        _lastAskTicks = now;
+    }
+    return [super availableFrames];
+}
+
+- (size_t)read:(uint8_t *)output frames:(size_t)frames {
+    size_t read = [super read:output frames:frames];
+    if (read > 0 && OnMediaThread()) _readSinceWakeup = YES;
+    return read;
+}
+
+@end
+
 #pragma mark - Producer: Core Audio IO buffers arriving on schedule
 
 @interface BurstProducer : NSObject
 - (instancetype)initWithSource:(SystemAudioSource *)source rate:(double)rate chunk:(size_t)chunk;
+// Call the source's dataHandler after each chunk, as the virtual device fetch does (poll)
+@property (nonatomic) BOOL signalsData;
 - (void)start;
 - (void)stop;
 @end
@@ -158,6 +224,7 @@ static SystemAudioSource *MakeCaptureSource(double rate) {
     _Atomic bool *stop = &_stop;
     _Atomic double *maxLateMs = &_maxLateMs;
     dispatch_semaphore_t done = _done;
+    BOOL signalsData = _signalsData;
     _thread = [[NSThread alloc] initWithBlock:^{
         float *samples = calloc(chunk * 2, sizeof(float));
         double phase = 0, step = 2 * M_PI * 997 / rate;
@@ -173,6 +240,8 @@ static SystemAudioSource *MakeCaptureSource(double rate) {
             }
             phase = fmod(phase, 2 * M_PI);
             [source receiveChunk:samples frames:(UInt32)chunk rate:rate];
+            void (^handler)(void) = signalsData ? source.dataHandler : nil;
+            if (handler) handler();
             deadline += period;
         }
         free(samples);
@@ -461,6 +530,12 @@ static const int kMaxAttempts = 3;
 @property (nonatomic) double seconds;
 @property (nonatomic, copy) NSArray<NSArray<NSNumber *> *> *link;  // [at seconds, kbps], first at 0
 @property (nonatomic) double stallLimitMs;  // default 12 ms: enough to move the gap and depth checks of a healthy link
+// Live capture on the virtual device path (SignalingCaptureSource): MediaStreamer's event-driven media thread. silentFetch:
+// the fetch never calls dataHandler, so only the pacing budget and the idle limit wake the thread. countWakeups alone: the
+// same counting on the 2 ms grid, for comparison
+@property (nonatomic) BOOL eventDriven;
+@property (nonatomic) BOOL silentFetch;
+@property (nonatomic) BOOL countWakeups;
 @property (nonatomic) int attempt;
 @property (nonatomic, copy) NSArray<NSString *> *history;  // why earlier attempts were discarded
 @property (nonatomic, copy) void (^verify)(Scenario *scenario);  // the checks to run on the results
@@ -484,6 +559,10 @@ static const int kMaxAttempts = 3;
 @property (nonatomic) uint64_t captureDropped;
 @property (nonatomic) size_t chunkEstimate;
 @property (nonatomic) double finishedAt;  // file playback: when finishedHandler ran (-1 never)
+@property (nonatomic) double wakeupsPerSecond;  // media thread wakeups (SignalingCaptureSource) per second
+@property (nonatomic) double emptyWakeupsPerSecond;  // of which nothing was read from the source
+@property (nonatomic) BOOL handlerInstalled;  // event driven: dataHandler set once the streamer started
+@property (nonatomic) BOOL handlerRemoved;  // event driven: dataHandler cleared once the streamer paused
 @property (nonatomic, copy) NSData *timeline;  // EncodeSample per encode call
 @property (nonatomic, copy) NSString *encoderFailure;
 // Checks
@@ -519,6 +598,9 @@ static const int kMaxAttempts = 3;
     scenario.attempt = _attempt + 1;
     scenario.verify = _verify;
     scenario.stallLimitMs = _stallLimitMs;
+    scenario.eventDriven = _eventDriven;
+    scenario.silentFetch = _silentFetch;
+    scenario.countWakeups = _countWakeups;
     scenario.history = [_history arrayByAddingObject:[NSString stringWithFormat:@"attempt %d discarded: the test machine stalled timers for %.0f ms",
                                                       _attempt, _stallMs]];
     return scenario;
@@ -726,8 +808,10 @@ static const int kMaxAttempts = 3;
     uint64_t capturedAtStart = 0;
     id<PCMSource> source;
     if (_chunk > 0) {
-        capture = MakeCaptureSource(_rate);
+        capture = MakeCaptureSourceOfClass(_eventDriven || _countWakeups ? SignalingCaptureSource.class : SystemAudioSource.class, _rate);
+        if (!_eventDriven && _countWakeups) ((SignalingCaptureSource *)capture).signals = NO;
         producer = [[BurstProducer alloc] initWithSource:capture rate:_rate chunk:_chunk];
+        producer.signalsData = _eventDriven && !_silentFetch;
         [producer start];
         // Capture runs before the stream starts; at START the backlog is dropped (A2DPSource), the chunk estimate kept
         mach_wait_until(mach_absolute_time() + BBSecondsToTicks(0.2));
@@ -760,6 +844,9 @@ static const int kMaxAttempts = 3;
     StallWatch *watch = [StallWatch new];
     [watch start];
     [streamer start];
+    _handlerInstalled = capture.dataHandler != nil;
+    SignalingCaptureSource *counting = [capture isKindOfClass:SignalingCaptureSource.class] ? (SignalingCaptureSource *)capture : nil;
+    uint64_t wakeupsAtStart = counting.wakeups, emptyAtStart = counting.emptyWakeups;
 
     for (NSArray<NSNumber *> *step in _link) {
         mach_wait_until(origin + BBSecondsToTicks(step[0].doubleValue));
@@ -774,7 +861,12 @@ static const int kMaxAttempts = 3;
     // Read before pausing: frames captured after this and still encoded before the pause only make it look less behind,
     // by at most one chunk
     uint64_t capturedBeforePause = capture.capturedFrames;
+    if (counting) {
+        _wakeupsPerSecond = (double)(counting.wakeups - wakeupsAtStart) / _elapsed;
+        _emptyWakeupsPerSecond = (double)(counting.emptyWakeups - emptyAtStart) / _elapsed;
+    }
     [streamer pause];
+    _handlerRemoved = capture.dataHandler == nil;
     [streamer logTotals];
     [producer stop];
     [reader stop];
@@ -841,6 +933,30 @@ static void CheckHealthy(Scenario *s, double topKbps) {
     // Pacing keeps up with capture: what is not encoded yet at the end is at most about one chunk
     [s check:s.behindSeconds <= chunkSeconds + 0.03 format:@"encoding keeps up with capture (behind %.0f ms <= %.0f ms)",
         s.behindSeconds * 1000, (chunkSeconds + 0.03) * 1000];
+}
+
+// The event-driven media thread (virtual device): it took that path, and it wakes only when there is something to do. Paced,
+// that is about once per encode call the budget lets out (LDAC at 48 kHz: 128 frames, about 375 a second) or when new sound
+// arrives; the empty wakeups the 2 ms grid has (see ldac-48k-960-grid) are what goes away
+static void CheckEventDriven(Scenario *s, double maxEmptyPerSecond) {
+    [s check:s.handlerInstalled && s.handlerRemoved format:@"dataHandler installed at start (%s) and removed at pause (%s)",
+        s.handlerInstalled ? "yes" : "no", s.handlerRemoved ? "yes" : "no"];
+    [s check:s.wakeupsPerSecond > 0 && s.emptyWakeupsPerSecond < maxEmptyPerSecond
+      format:@"empty media thread wakeups %.0f/s < %.0f/s (%.0f wakeups/s in all)", s.emptyWakeupsPerSecond, maxEmptyPerSecond,
+      s.wakeupsPerSecond];
+}
+
+// The fetch never announces new sound: the media thread wakes on the pacing budget and the 50 ms idle limit only, so sound
+// goes out up to 50 ms late but nothing is lost and nothing stalls
+static void CheckSilentFetch(Scenario *s) {
+    CheckCommon(s);
+    double chunkSeconds = (double)s.chunk / s.rate;
+    [s check:s.handlerInstalled format:@"dataHandler installed at start"];
+    [s check:s.captureDropped == 0 format:@"no capture frames dropped (%llu)", s.captureDropped];
+    [s check:s.maxGapMs < 70 format:@"gaps between packets at the link: max %.1f ms < 70 ms (idle limit 50 ms)", s.maxGapMs];
+    [s check:s.behindSeconds <= chunkSeconds + 0.08 format:@"encoding keeps up with capture (behind %.0f ms <= %.0f ms)",
+        s.behindSeconds * 1000, (chunkSeconds + 0.08) * 1000];
+    [s check:s.audioSeconds >= s.elapsed - 0.3 format:@"%.2f s of audio sent in %.2f s", s.audioSeconds, s.elapsed];
 }
 
 static void CheckCongestion(Scenario *s, double congestAt, double releaseAt, double lowKbps, double recoverKbps) {
@@ -1622,6 +1738,32 @@ int main(void) {
             [Scenario capture:@"ldac-48k-512" codec:CodecIDLDAC rate:48000 chunk:512 seconds:6.5 link:healthy],
         ] mutableCopy];
         for (Scenario *s in group1) s.verify = healthyChecks;
+        // The virtual device: fetched every 20 ms (960 frames at 48 kHz), or a player writing 4096-frame IO buffers that a
+        // fetch finds all at once; the media thread sleeps between arrivals (dataHandler) and the pacing budget
+        for (NSNumber *chunk in @[@960, @4096]) {
+            NSString *name = [NSString stringWithFormat:@"ldac-48k-%@-event", chunk];
+            Scenario *s = [Scenario capture:name codec:CodecIDLDAC rate:48000 chunk:chunk.unsignedLongValue seconds:6.5 link:healthy];
+            s.eventDriven = YES;
+            s.verify = ^(Scenario *scenario) {
+                CheckHealthy(scenario, 990);
+                CheckEventDriven(scenario, 50);
+            };
+            [group1 addObject:s];
+        }
+        // The same arrivals on the 2 ms grid, counted the same way: the numbers the event-driven scenarios are compared with
+        Scenario *grid = [Scenario capture:@"ldac-48k-960-grid" codec:CodecIDLDAC rate:48000 chunk:960 seconds:6.5 link:healthy];
+        grid.countWakeups = YES;
+        grid.verify = ^(Scenario *s) {
+            CheckHealthy(s, 990);
+            [s note:@"media thread wakeups %.0f/s, of which empty %.0f/s", s.wakeupsPerSecond, s.emptyWakeupsPerSecond];
+        };
+        [group1 addObject:grid];
+        Scenario *silentFetch = [Scenario capture:@"ldac-48k-960-silent-fetch" codec:CodecIDLDAC rate:48000 chunk:960 seconds:6.5 link:healthy];
+        silentFetch.eventDriven = YES;
+        silentFetch.silentFetch = YES;
+        silentFetch.verify = ^(Scenario *s) { CheckSilentFetch(s); };
+        silentFetch.stallLimitMs = 25;
+        [group1 addObject:silentFetch];
         // The link stops dead for 2 s (shorter than the 3 s stall report) and stays stopped: adaptive bitrate keeps stepping
         // down on the wall clock with nothing encoded. Here rather than with the congestion scenarios: only one SBC encoder
         // can exist at a time, so the two SBC scenarios must not run side by side
