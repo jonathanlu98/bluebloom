@@ -37,7 +37,6 @@
   "Audio Device": "Périphérique audio",
   "Automatic": "Automatique",
   "Automatic (best available)": "Automatique (meilleur disponible)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC ou aptX). Sinon, macOS le garde.",
   "Balanced · %@": "Équilibré · %@",
   "Battery": "Batterie",
   "Before you start, here's what Blue Bloom does on your Mac.": "Avant de commencer, voici ce que Blue Bloom fait sur votre Mac.",
@@ -272,5 +271,8 @@
   "Experiments": "Expériences",
   "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "Pour étudier les coupures ; aucune de ces options n’a prouvé qu’elle les évite. Modifiez une seule option à la fois pour comparer. Masquer ne change pas les options ; cliquez sur la version dans À propos avec la touche Option enfoncée pour les afficher à nouveau.",
   "Experiments are now in Settings › Advanced": "Les expériences se trouvent maintenant dans Réglages › Avancé",
-  "Experiments are hidden": "Les expériences sont masquées"
+  "Experiments are hidden": "Les expériences sont masquées",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC ou aptX). Sinon, macOS le garde.",
+  "Experimental": "Expérimental",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "Expérimental : vérifié avec l’encodeur de référence, mais pas encore testé avec un vrai casque. S’il ne fonctionne pas, désactivez-le dans Priorité."
 }

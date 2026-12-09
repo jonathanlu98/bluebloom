@@ -37,7 +37,6 @@
   "Audio Device": "オーディオデバイス",
   "Automatic": "自動",
   "Automatic (best available)": "自動（利用可能な最高品質）",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。",
   "Balanced · %@": "バランス・%@",
   "Battery": "バッテリー",
   "Before you start, here's what Blue Bloom does on your Mac.": "始める前に、Blue Bloom がこの Mac で何をするかを確認してください。",
@@ -272,5 +271,8 @@
   "Experiments": "実験的機能",
   "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "音切れの調査用です。音切れを防ぐ効果が確認されたものはありません。比較するときは一度に 1 つだけ変更してください。隠してもスイッチの状態は変わりません。再表示するには「情報」のバージョンを Option キーを押しながらクリックします。",
   "Experiments are now in Settings › Advanced": "実験的機能を「設定 › 詳細」に表示しました",
-  "Experiments are hidden": "実験的機能を隠しました"
+  "Experiments are hidden": "実験的機能を隠しました",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC、LHDC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。",
+  "Experimental": "試験的",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "試験的：リファレンスエンコーダと照合済みですが、実際のヘッドフォンではまだテストしていません。うまく動かない場合は「優先順位」でオフにしてください。"
 }

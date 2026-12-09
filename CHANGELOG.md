@@ -1,6 +1,27 @@
 # Changelog
 
-All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0 are pre-releases.
+All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0, and versions with a suffix such as 1.2.0-alpha.1, are pre-releases.
+
+## [1.2.0-alpha.1] - 2026-12-09
+
+A pre-release for trying LHDC V5 (#12). Blue Bloom's update check only looks at stable versions: it won't offer this one to anyone, and once 1.2.0 is out it will offer that to you. To go back, install 1.1.2 from Releases over this version.
+
+### Added
+
+- LHDC V5, experimental (#12): 44.1, 48 and 96 kHz at 24-bit (16-bit when the headphones only take that), with Adaptive (256–900 kbps, 240–900 at 44.1 kHz) or a fixed 900, 500 or 320 kbps (480 and 320 at 44.1 kHz), always within the range the headphones declare. Automatic mode takes over headphones that support it. The encoder is a C port of the one in Android and produces byte-identical output, checked by a new conformance test (`bazel run //tools/codectest:lhdcv5_conformance`); it has not been tested with real headphones yet, so Settings › Codecs labels it Experimental. Earlier LHDC versions (3.0, 4.0) and LHDC low latency mode are not supported.
+
+### Changed
+
+- Settings › Codecs › Priority no longer shows the company behind each codec.
+
+### How to help
+
+If you have LHDC V5 headphones, please tell us how they do in #12 or with the **Headphones report** form, whether LHDC V5 works or not: the model, whether it connects and plays, which quality you picked, and the zip from Settings › Advanced › Export Diagnostics…. If LHDC V5 doesn't work, turn it off in Settings › Codecs › Priority and Blue Bloom uses the next codec your headphones support.
+
+### Known issues
+
+- LHDC V5 has not been tested with real headphones yet.
+- Otherwise the same as 1.1.2.
 
 ## [1.1.2] - 2026-12-04
 
