@@ -7,6 +7,7 @@ The app ships the same information as `ThirdPartyNotices.txt` (Settings › Abou
 | Directory | Component | Used for | License | Upstream |
 |---|---|---|---|---|
 | [`libldac`](libldac) | libldac, Sony Corporation | LDAC encoder and adaptive bitrate | Apache License 2.0 (`LICENSE`, `NOTICE`) | AOSP `platform/external/libldac` at `eeee1a3` (2025-01-10) |
+| [`liblhdcv5`](liblhdcv5) | C port of the AOSP LHDC V5 encoder | LHDC V5 encoder | Apache License 2.0 (`LICENSE`); FFT under BSD 3-Clause (`LICENSE.kissfft`) | [WillyBilly06/LHDC-V5-Encoder](https://github.com/WillyBilly06/LHDC-V5-Encoder) at `3f9d198` (2026-07-25), ported from AOSP `system/audio/codecs/lhdcv5` at `c77db46` |
 | [`sbc`](sbc) | SBC codec from AOSP `packages/modules/Bluetooth`, Broadcom Corporation | SBC encoder (the decoder is used by tests only) | Apache License 2.0 (`NOTICE`) | AOSP `system/embdrv/sbc` at `745ee92` (2025-03-17) |
 | [`libfreeaptx`](libfreeaptx) | libfreeaptx | aptX and aptX HD encoder | GNU LGPL 2.1 or later (`COPYING`) | [regularhunter/libfreeaptx](https://github.com/regularhunter/libfreeaptx) at `476e2d5` (2026-03-25) |
 
@@ -15,6 +16,15 @@ The app ships the same information as `ThirdPartyNotices.txt` (Settings › Abou
 - Copyright (C) 2003–2017 Sony Corporation. Apache License 2.0; see [`libldac/LICENSE`](libldac/LICENSE) and [`libldac/NOTICE`](libldac/NOTICE).
 - Copied unmodified from upstream: `inc/`, `src/`, `abr/`, `LICENSE`, `NOTICE`. Library version 2.0.2.
 - `ldac_a2dp.h` and `ldac_a2dp.c` are Blue Bloom's own A2DP wrapper (MIT), not part of upstream.
+
+## liblhdcv5
+
+- Copyright (C) 2025 The Android Open Source Project. Apache License 2.0; see [`liblhdcv5/LICENSE`](liblhdcv5/LICENSE).
+- A C99 port, by William Ho, of the Rust LHDC V5 encoder in AOSP `packages/modules/Bluetooth` (`system/audio/codecs/lhdcv5`, `android17-release` at `c77db46`).
+- `src/lhdcv5_fft.c` is derived from KISS FFT, Copyright (c) 2003–2010 Mark Borgerding, BSD 3-Clause License. Upstream only has the SPDX identifier, so [`liblhdcv5/LICENSE.kissfft`](liblhdcv5/LICENSE.kissfft) holds the standard license text with that copyright line.
+- Copied unmodified from upstream: `include/`, `src/`, `LICENSE`.
+- Compiled with `-ffp-contract=off`: with it, the output is byte-identical to the AOSP Rust encoder on arm64 and x86_64; without it, clang's fused multiply-add changes the bitstream. [`tools/codectest/lhdcv5_conformance.c`](../tools/codectest/lhdcv5_conformance.c) checks this against digests made from the Rust encoder.
+- `lhdcv5_a2dp.h` and `lhdcv5_a2dp.c` are Blue Bloom's own A2DP wrapper (MIT), not part of upstream.
 
 ## sbc
 
@@ -35,4 +45,4 @@ The app ships the same information as `ThirdPartyNotices.txt` (Settings › Abou
 
 ## Trademarks
 
-LDAC is a trademark of Sony Corporation. aptX is a trademark of Qualcomm Technologies, Inc. Bluetooth is a registered trademark of Bluetooth SIG, Inc. Other names are trademarks of their respective owners. Blue Bloom is not affiliated with, endorsed by or certified by any of them.
+LDAC is a trademark of Sony Corporation. LHDC is a trademark of Savitech Corporation. aptX is a trademark of Qualcomm Technologies, Inc. Bluetooth is a registered trademark of Bluetooth SIG, Inc. Other names are trademarks of their respective owners. Blue Bloom is not affiliated with, endorsed by or certified by any of them.

@@ -37,7 +37,6 @@
   "Audio Device": "Dispositivo de audio",
   "Automatic": "Automático",
   "Automatic (best available)": "Automático (el mejor disponible)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "Automático: Blue Bloom se encarga cuando los auriculares admiten un códec mejor que macOS (LDAC o aptX). Si no, macOS los mantiene.",
   "Balanced · %@": "Equilibrado · %@",
   "Battery": "Batería",
   "Before you start, here's what Blue Bloom does on your Mac.": "Antes de empezar, esto es lo que Blue Bloom hace en tu Mac.",
@@ -278,5 +277,8 @@
   "Headphone buttons as media keys": "Botones de los auriculares como teclas multimedia",
   "In a call through macOS": "En una llamada a través de macOS",
   "Use the headphones for calls": "Usar los auriculares para llamadas",
-  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Mientras una app usa un micrófono, Blue Bloom cede los auriculares a macOS para que la llamada use su micrófono, y los recupera 5 s después de la llamada."
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Mientras una app usa un micrófono, Blue Bloom cede los auriculares a macOS para que la llamada use su micrófono, y los recupera 5 s después de la llamada.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automático: Blue Bloom se encarga cuando los auriculares admiten un códec mejor que macOS (LDAC, LHDC o aptX). Si no, macOS los mantiene.",
+  "Experimental": "Experimental",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "Experimental: verificado con el codificador de referencia, pero aún no probado con auriculares reales. Si no funciona, desactívalo en Prioridad."
 }

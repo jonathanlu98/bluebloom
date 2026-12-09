@@ -37,7 +37,6 @@
   "Audio Device": "오디오 기기",
   "Automatic": "자동",
   "Automatic (best available)": "자동(사용 가능한 최상)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "자동: 헤드폰이 macOS보다 좋은 코덱(LDAC 또는 aptX)을 지원하면 Blue Bloom이 연결을 맡고, 그렇지 않으면 macOS가 계속 연결합니다.",
   "Balanced · %@": "균형 · %@",
   "Battery": "배터리",
   "Before you start, here's what Blue Bloom does on your Mac.": "시작하기 전에 Blue Bloom이 Mac에서 하는 일을 확인하세요.",
@@ -278,5 +277,8 @@
   "Headphone buttons as media keys": "헤드폰 버튼을 미디어 키로 사용",
   "In a call through macOS": "macOS를 통해 통화 중",
   "Use the headphones for calls": "통화에 헤드폰 사용",
-  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "앱이 마이크를 사용하는 동안 Blue Bloom이 헤드폰을 macOS에 넘겨 통화에서 헤드폰 마이크를 쓸 수 있게 하고, 통화가 끝나고 5초 후에 다시 가져옵니다."
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "앱이 마이크를 사용하는 동안 Blue Bloom이 헤드폰을 macOS에 넘겨 통화에서 헤드폰 마이크를 쓸 수 있게 하고, 통화가 끝나고 5초 후에 다시 가져옵니다.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "자동: 헤드폰이 macOS보다 좋은 코덱(LDAC, LHDC 또는 aptX)을 지원하면 Blue Bloom이 연결을 맡고, 그렇지 않으면 macOS가 계속 연결합니다.",
+  "Experimental": "실험적",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "실험적: 참조 인코더와 대조해 확인했지만 실제 헤드폰으로는 아직 테스트하지 않았습니다. 제대로 작동하지 않으면 ‘우선순위’에서 끄십시오."
 }

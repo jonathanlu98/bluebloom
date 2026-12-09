@@ -28,9 +28,13 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.2</string>
+	<string>1.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>17</string>
+	<string>18</string>
+	<!-- Pre-release label ("alpha.1" for 1.2.0-alpha.1), empty for a stable version. CFBundleShortVersionString may only be
+	     numbers, so the label lives here; AppModel.appVersion joins the two. Set by tools/release.sh prepare -->
+	<key>BBVersionSuffix</key>
+	<string>alpha.1</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Blue Bloom contributors</string>
 	<key>LSApplicationCategoryType</key>
