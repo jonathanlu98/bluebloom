@@ -60,6 +60,18 @@ cc_binary(
     ],
 )
 
+# LHDC V5 conformance test (no decoder under a usable license, so no round trip): the encoder library's output must match
+# digests made from the AOSP Rust encoder it was ported from, byte for byte; then lhdcv5_a2dp packet structure, timestamps,
+# on-air bitrate, bitrate switches, headphone limits, the 16-bit path, rejected configurations, encode time.
+# bazel run //tools/codectest:lhdcv5_conformance; exit code is 0 when everything passes
+cc_binary(
+    name = "lhdcv5_conformance",
+    testonly = True,
+    srcs = ["lhdcv5_conformance.c"],
+    copts = ["-std=gnu11"],
+    deps = ["//third_party/liblhdcv5:lhdcv5"],
+)
+
 # AAC round-trip test: AACEncoder encode, wrap in LATM → independently parse StreamMuxConfig, PayloadLengthInfo → cross-check with the system LATM parser →
 # decode with AudioConverter → SNR, bitrate, max AU, encode time. bazel run //tools/codectest:aac_roundtrip; exit code is 0 when everything passes.
 # AACEncoder.h/.m are symlinks into Engine/: compile these two files directly instead of depending on all of //Engine (Engine has no exports_files, so cross-package references are not visible)

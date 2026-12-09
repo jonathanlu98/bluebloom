@@ -6,7 +6,7 @@ import Observation
 
 // Who connects these headphones
 enum DeviceMode: String, CaseIterable, Identifiable {
-    case automatic = "auto"  // Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, aptX family), otherwise left to macOS
+    case automatic = "auto"  // Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC V5, aptX family), otherwise left to macOS
     case always              // Always taken over by Blue Bloom (allows SBC XQ, a chosen AAC bitrate, etc.)
     case system              // Never taken over; macOS always connects them itself
     var id: String { rawValue }
