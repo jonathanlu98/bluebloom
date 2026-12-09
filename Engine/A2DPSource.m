@@ -821,7 +821,15 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     };
     _avrcp.operationHandler = ^(AvrcpOperation operation) {
         typeof(self) strongSelf = weakSelf;
-        if (strongSelf && strongSelf->_remoteOperationHandler) strongSelf->_remoteOperationHandler(operation);
+        if (!strongSelf) return;
+        // The app turns play and pause into the play/pause key, a toggle: drop the one that would invert the state (the
+        // headphones send PLAY or PAUSE from the status we report, which can lag the real one by up to the 200 ms idle tick)
+        BOOL playing = strongSelf->_state == SourceStateStreaming && strongSelf->_systemAudio.secondsSinceSound < 1;
+        if ((operation == AvrcpOperationPlay && playing) || ((operation == AvrcpOperationPause || operation == AvrcpOperationStop) && !playing)) {
+            BBLog(@"Headphone button 0x%02X ignored: sound is %@", operation, playing ? @"already playing" : @"not playing");
+            return;
+        }
+        if (strongSelf->_remoteOperationHandler) strongSelf->_remoteOperationHandler(operation);
     };
     _avrcp.closedHandler = ^{
         typeof(self) strongSelf = weakSelf;
