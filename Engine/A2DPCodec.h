@@ -1,4 +1,4 @@
-// A2DPCodec: common interface for A2DP codecs. One subclass per codec (built-in SBC, AAC, aptX, aptX HD, LDAC; codec plugins can
+// A2DPCodec: common interface for A2DP codecs. One subclass per codec (built-in SBC, AAC, aptX, aptX HD, LDAC, LHDC V5; codec plugins can
 // also be linked in), responsible for: recognizing the codec information element declared by a headphone endpoint, listing the
 // sample rates it supports, building the configuration for SET_CONFIGURATION from the sample rate and user options, and creating
 // the encoder once the media channel is open (MTU known). The encoder turns PCM into complete media packets that can be written
@@ -16,6 +16,7 @@ extern CodecID const CodecIDAAC NS_SWIFT_NAME(aac);           // @"aac"
 extern CodecID const CodecIDAptX NS_SWIFT_NAME(aptX);          // @"aptx"
 extern CodecID const CodecIDAptXHD NS_SWIFT_NAME(aptXHD);        // @"aptx-hd"
 extern CodecID const CodecIDLDAC NS_SWIFT_NAME(ldac);          // @"ldac"
+extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
 
 // Bitrate tier: declared by the codec itself; the Settings page, menu and CLI list tiers from it. Adaptive tiers move between minimumKbps and the cap according to the link
 @interface CodecPreset : NSObject
@@ -128,10 +129,11 @@ extern CodecID const CodecIDLDAC NS_SWIFT_NAME(ldac);          // @"ldac"
 + (RemoteCodec *)remoteCodecForElement:(NSData *)element;
 
 // Declared by subclasses (the UI, settings and CLI look only at these)
-@property (nonatomic, readonly) NSString *vendorName;  // Company or organization the codec belongs to
 @property (nonatomic, readonly) NSInteger rank;        // Default priority, lower first
 // Clearly better than the AAC built into macOS: auto mode takes over when the headphones support it
 @property (nonatomic, readonly, getter=isPremium) BOOL premium;
+// Not yet verified with real headphones: the UI labels it Experimental; default NO
+@property (nonatomic, readonly, getter=isExperimental) BOOL experimental;
 // Selectable bitrate tiers (adaptive tiers first, the rest from high to low); empty means no tiers (constant bitrate, or separate settings as with AAC and SBC)
 @property (nonatomic, readonly) NSArray<CodecPreset *> *presets;
 @property (nonatomic, readonly) NSInteger defaultPresetID;

@@ -169,7 +169,6 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
 
 - (CodecID)identifier { return CodecIDLDAC; }
 - (NSString *)displayName { return @"LDAC"; }
-- (NSString *)vendorName { return @"Sony"; }
 - (NSInteger)rank { return 10; }
 - (BOOL)isPremium { return YES; }
 - (NSArray<NSNumber *> *)badgeColors { return @[@0x9E52FA, @0xED54B3]; }

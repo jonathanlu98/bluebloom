@@ -1,0 +1,13 @@
+LHDC-V5-Encoder 3f9d1980fa9c57cdfb78792f9455a7dbac50edda 2026-07-25
+https://github.com/WillyBilly06/LHDC-V5-Encoder/tree/3f9d1980fa9c57cdfb78792f9455a7dbac50edda
+Taken 2026-12-09 from refs/heads/main (i.e. the commit above); only include/, src/ and LICENSE were copied, unmodified.
+It is a C99 port of the LHDC V5 encoder that AOSP ships in Rust: packages/modules/Bluetooth system/audio/codecs/lhdcv5 at
+c77db469de80f86660bc053bec4dee0c5d4b947c (refs/heads/android17-release, 2026-05-15), Apache-2.0
+(https://android.googlesource.com/platform/packages/modules/Bluetooth/+/c77db469de80f86660bc053bec4dee0c5d4b947c/system/audio/codecs/lhdcv5).
+Checked against that Rust code on 2026-12-09: the same calls on both (4 sample rates, 16/24-bit, bitrate indexes 0-9 and
+AUTO, MTU 300-1007, 10/20 ms intervals, mid-stream bitrate, max and min changes; 440 configurations, about 130,000 encode
+calls) gave byte-identical output on arm64 and on x86_64, built with -ffp-contract=off (see BUILD.bazel).
+tools/codectest/lhdcv5_conformance.c keeps digests of the reference output.
+src/lhdcv5_fft.c is derived from KISS FFT (Copyright (c) 2003-2010 Mark Borgerding, BSD-3-Clause); upstream has only the
+SPDX identifier, so LICENSE.kissfft holds the standard BSD-3-Clause text with that copyright line.
+lhdcv5_a2dp.h and lhdcv5_a2dp.c are our own A2DP wrapper and not part of upstream.

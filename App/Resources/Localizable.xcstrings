@@ -2017,6 +2017,7 @@
       }
     },
     "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": {
+      "extractionState": "stale",
       "localizations": {
         "de": {
           "stringUnit": {
@@ -2058,6 +2059,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "自動：耳機支援比 macOS 更好的編碼（LDAC 或 aptX）時由 Blue Bloom 接管，否則仍由 macOS 連線。"
+          }
+        }
+      }
+    },
+    "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatisch: Blue Bloom übernimmt, wenn die Kopfhörer einen besseren Codec als macOS unterstützen (LDAC, LHDC oder aptX). Sonst bleiben sie bei macOS."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automático: Blue Bloom se encarga cuando los auriculares admiten un códec mejor que macOS (LDAC, LHDC o aptX). Si no, macOS los mantiene."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC ou aptX). Sinon, macOS le garde."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC、LHDC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동: 헤드폰이 macOS보다 좋은 코덱(LDAC, LHDC 또는 aptX)을 지원하면 Blue Bloom이 연결을 맡고, 그렇지 않으면 macOS가 계속 연결합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动：耳机支持比 macOS 更好的编码（LDAC、LHDC 或 aptX）时由 Blue Bloom 接管，否则仍由 macOS 连接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動：耳機支援比 macOS 更好的編碼（LDAC、LHDC 或 aptX）時由 Blue Bloom 接管，否則仍由 macOS 連線。"
           }
         }
       }
@@ -4866,6 +4913,98 @@
           "stringUnit": {
             "state": "translated",
             "value": "喜歡 Blue Bloom 嗎？"
+          }
+        }
+      }
+    },
+    "Experimental": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimentell"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimental"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expérimental"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "試験的"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실험적"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验性"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實驗性"
+          }
+        }
+      }
+    },
+    "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimentell: mit dem Referenz-Encoder abgeglichen, aber noch nicht mit echten Kopfhörern getestet. Wenn er nicht funktioniert, schalte ihn unter „Priorität“ aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimental: verificado con el codificador de referencia, pero aún no probado con auriculares reales. Si no funciona, desactívalo en Prioridad."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expérimental : vérifié avec l’encodeur de référence, mais pas encore testé avec un vrai casque. S’il ne fonctionne pas, désactivez-le dans Priorité."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "試験的：リファレンスエンコーダと照合済みですが、実際のヘッドフォンではまだテストしていません。うまく動かない場合は「優先順位」でオフにしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실험적: 참조 인코더와 대조해 확인했지만 실제 헤드폰으로는 아직 테스트하지 않았습니다. 제대로 작동하지 않으면 ‘우선순위’에서 끄십시오."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验性：已与参考编码器核对，但尚未在真实耳机上测试。如果无法正常使用，请在“优先级”中关闭。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實驗性：已與參考編碼器核對，但尚未在實際耳機上測試。如果無法正常使用，請在「優先順序」中關閉。"
           }
         }
       }

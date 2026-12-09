@@ -37,7 +37,7 @@
   "Audio Device": "音频设备",
   "Automatic": "自动",
   "Automatic (best available)": "自动（最佳可用）",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "自动：耳机支持比 macOS 更好的编码（LDAC 或 aptX）时由 Blue Bloom 接管，否则仍由 macOS 连接。",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "自动：耳机支持比 macOS 更好的编码（LDAC、LHDC 或 aptX）时由 Blue Bloom 接管，否则仍由 macOS 连接。",
   "Balanced · %@": "均衡 · %@",
   "Battery": "电量",
   "Before you start, here's what Blue Bloom does on your Mac.": "开始之前，先了解 Blue Bloom 会在你的 Mac 上做什么。",
@@ -251,5 +251,7 @@
   "Enjoying Blue Bloom?": "喜欢 Blue Bloom 吗？",
   "A star on GitHub helps others find it.": "在 GitHub 点个 Star，能让更多人发现它。",
   "No Thanks": "不了，谢谢",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom 仅在检查更新时连接 GitHub（可在“通用”设置中关闭）。不收集任何数据，日志只保留在这台 Mac 上。"
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom 仅在检查更新时连接 GitHub（可在“通用”设置中关闭）。不收集任何数据，日志只保留在这台 Mac 上。",
+  "Experimental": "实验性",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "实验性：已与参考编码器核对，但尚未在真实耳机上测试。如果无法正常使用，请在“优先级”中关闭。"
 }

@@ -37,7 +37,7 @@
   "Audio Device": "Périphérique audio",
   "Automatic": "Automatique",
   "Automatic (best available)": "Automatique (meilleur disponible)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC ou aptX). Sinon, macOS le garde.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC ou aptX). Sinon, macOS le garde.",
   "Balanced · %@": "Équilibré · %@",
   "Battery": "Batterie",
   "Before you start, here's what Blue Bloom does on your Mac.": "Avant de commencer, voici ce que Blue Bloom fait sur votre Mac.",
@@ -251,5 +251,7 @@
   "Enjoying Blue Bloom?": "Vous aimez Blue Bloom ?",
   "A star on GitHub helps others find it.": "Une étoile sur GitHub aide d’autres personnes à le découvrir.",
   "No Thanks": "Non merci",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom ne se connecte à GitHub que pour vérifier les mises à jour (désactivable dans Général). Aucune donnée n’est collectée ; son journal reste sur ce Mac."
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom ne se connecte à GitHub que pour vérifier les mises à jour (désactivable dans Général). Aucune donnée n’est collectée ; son journal reste sur ce Mac.",
+  "Experimental": "Expérimental",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "Expérimental : vérifié avec l’encodeur de référence, mais pas encore testé avec un vrai casque. S’il ne fonctionne pas, désactivez-le dans Priorité."
 }

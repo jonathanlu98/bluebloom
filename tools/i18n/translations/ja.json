@@ -37,7 +37,7 @@
   "Audio Device": "オーディオデバイス",
   "Automatic": "自動",
   "Automatic (best available)": "自動（利用可能な最高品質）",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC、LHDC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。",
   "Balanced · %@": "バランス・%@",
   "Battery": "バッテリー",
   "Before you start, here's what Blue Bloom does on your Mac.": "始める前に、Blue Bloom がこの Mac で何をするかを確認してください。",
@@ -251,5 +251,7 @@
   "Enjoying Blue Bloom?": "Blue Bloom を気に入りましたか？",
   "A star on GitHub helps others find it.": "GitHub で Star を付けると、他の人も見つけやすくなります。",
   "No Thanks": "いいえ",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom はアップデート確認時のみ GitHub に接続します（「一般」設定でオフにできます）。データは収集せず、ログはこの Mac 内に留まります。"
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom はアップデート確認時のみ GitHub に接続します（「一般」設定でオフにできます）。データは収集せず、ログはこの Mac 内に留まります。",
+  "Experimental": "試験的",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "試験的：リファレンスエンコーダと照合済みですが、実際のヘッドフォンではまだテストしていません。うまく動かない場合は「優先順位」でオフにしてください。"
 }

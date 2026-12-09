@@ -10,6 +10,7 @@ CodecID const CodecIDAAC = @"aac";
 CodecID const CodecIDAptX = @"aptx";
 CodecID const CodecIDAptXHD = @"aptx-hd";
 CodecID const CodecIDLDAC = @"ldac";
+CodecID const CodecIDLHDCV5 = @"lhdc-v5";
 
 uint32_t A2DPReadLE32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -303,15 +304,15 @@ static NSMutableArray<Class> *gCodecClasses;
     return @"";
 }
 
-- (NSString *)vendorName {
-    return @"";
-}
-
 - (NSInteger)rank {
     return 1000;
 }
 
 - (BOOL)isPremium {
+    return NO;
+}
+
+- (BOOL)isExperimental {
     return NO;
 }
 

@@ -6,7 +6,7 @@
 // going out at about 1.15x real time (never in a burst) once a stalled link comes back, LDAC settling at a tier that fits a
 // link throttled to about 600 kbps (AirDrop) without congesting it again, the chunk size estimate of SystemAudioSource
 // (also for chunks upsampled by its converter), its overflow trim, and file playback being unchanged. Adaptive bitrate on
-// the wall clock: LDAC, SBC and AAC step down while the link is stopped dead and nothing is encoded, and encoding no longer
+// the wall clock: LDAC, SBC, AAC and LHDC V5 step down while the link is stopped dead and nothing is encoded, and encoding no longer
 // advances it once ticked; the LDAC ABR deadband (depth 1-2 does not hold back a climb to 990, 3 still steps down at
 // once). The dedicated media thread: its name and time-constraint policy (and no other thread's), and a lifecycle stress
 // run (start/pause/replaceEncoderWith:/braceFor: from several threads, streams failing or finishing and released without
@@ -1064,7 +1064,7 @@ static int TestWallClockAbr(void) {
     int failures = 0;
     printf("wall-clock-abr\n");
     const struct { CodecID codec; NSUInteger depth; double seconds; } cases[] = {
-        { CodecIDLDAC, 3, 0.1 }, { CodecIDSBC, 6, 0.6 }, { CodecIDAAC, 6, 0.6 },
+        { CodecIDLDAC, 3, 0.1 }, { CodecIDSBC, 6, 0.6 }, { CodecIDAAC, 6, 0.6 }, { CodecIDLHDCV5, 6, 0.6 },
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         NSString *error = nil;
@@ -1631,6 +1631,7 @@ int main(void) {
             { CodecIDLDAC, 2, 396 },  // from 990 (or 660): 3 packets is the HQ/SQ safety step, 6 the critical one, every 20 ms
             { CodecIDSBC, 2, 255 },   // BitrateAdapter: two tiers at 6 packets, then one more after 0.5 s
             { CodecIDAAC, 2, 192 },
+            { CodecIDLHDCV5, 2, 320 },  // BitrateAdapter over 900/500/400/320/256: two tiers at 6 packets, then one more
         };
         for (size_t i = 0; i < sizeof blockedCases / sizeof blockedCases[0]; i++) {
             NSString *name = [NSString stringWithFormat:@"%@-48k-2400-blocked", blockedCases[i].codec];

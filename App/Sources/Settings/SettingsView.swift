@@ -132,7 +132,9 @@ struct CodecsPane: View {
                         model.codecSettingsChanged()
                     }
                 }
-                .frame(height: CGFloat(settings.codecPriority.count) * 52)
+                // A List does not size itself to its rows: one-line rows are about 36 pt, and 40 each leaves room for a description
+                // wrapping onto a second line (SBC does in most languages)
+                .frame(height: CGFloat(settings.codecPriority.count) * 40)
                 .scrollDisabled(true)
             } header: {
                 Text("Priority")
@@ -162,8 +164,13 @@ struct CodecsPane: View {
                 } header: {
                     Text(verbatim: codec.displayName)
                 } footer: {
-                    Text(verbatim: Self.presetFooter(presets))
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: Self.presetFooter(presets))
+                        if codec.isExperimental {
+                            Text("Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.")
+                        }
+                    }
+                    .foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -215,10 +222,7 @@ struct CodecPriorityRow: View {
             Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
             CodecBadge(codec: codec, dimmed: !enabled)
                 .frame(width: 100, alignment: .leading)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: info.detail).font(.callout)
-                Text(verbatim: info.vendor).font(.caption).foregroundStyle(.secondary)
-            }
+            Text(verbatim: info.detail).font(.callout)
             Spacer()
             Toggle(isOn: $enabled) { Text(verbatim: info.name) }
                 .labelsHidden()
@@ -323,7 +327,7 @@ struct DevicesPane: View {
             Section {
                 Button("Open Bluetooth Settings…") { model.openBluetoothSettings() }
             } footer: {
-                Text("Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.")
+                Text("Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.")
                     .foregroundStyle(.secondary)
             }
         }

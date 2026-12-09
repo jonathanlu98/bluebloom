@@ -100,7 +100,6 @@ static uint8_t AptxFrequencyBit(double rate) {
 
 - (CodecID)identifier { return CodecIDAptX; }
 - (NSString *)displayName { return @"aptX"; }
-- (NSString *)vendorName { return @"Qualcomm"; }
 - (NSInteger)rank { return 40; }
 - (BOOL)isPremium { return YES; }
 - (NSArray<NSNumber *> *)badgeColors { return @[@0xFABF33, @0xF7872E]; }

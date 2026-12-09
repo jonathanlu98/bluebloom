@@ -57,7 +57,14 @@ final class AppModel {
     // Opens the first-run notice window (provided by AppDelegate)
     @ObservationIgnored var openWelcome: () -> Void = {}
 
-    static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
+    // "1.2.0", or "1.2.0-alpha.1" for a pre-release: CFBundleShortVersionString only takes numbers, so the label is in
+    // BBVersionSuffix. The update check compares this string
+    static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let suffix = info?["BBVersionSuffix"] as? String ?? ""
+        return suffix.isEmpty ? version : "\(version)-\(suffix)"
+    }
     static var appBuild: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?" }
     // Commit the build came from (BBSourceCommit, stamped by Bazel; "-dirty" for uncommitted changes)
     static var sourceCommit: String { Bundle.main.infoDictionary?["BBSourceCommit"] as? String ?? "unknown" }

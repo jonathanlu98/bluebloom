@@ -37,7 +37,7 @@
   "Audio Device": "Audiogerät",
   "Automatic": "Automatisch",
   "Automatic (best available)": "Automatisch (bestes verfügbares)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "Automatisch: Blue Bloom übernimmt, wenn die Kopfhörer einen besseren Codec als macOS unterstützen (LDAC oder aptX). Sonst bleiben sie bei macOS.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automatisch: Blue Bloom übernimmt, wenn die Kopfhörer einen besseren Codec als macOS unterstützen (LDAC, LHDC oder aptX). Sonst bleiben sie bei macOS.",
   "Balanced · %@": "Ausgewogen · %@",
   "Battery": "Batterie",
   "Before you start, here's what Blue Bloom does on your Mac.": "Bevor du loslegst: Das macht Blue Bloom auf deinem Mac.",
@@ -251,5 +251,7 @@
   "Enjoying Blue Bloom?": "Gefällt dir Blue Bloom?",
   "A star on GitHub helps others find it.": "Ein Stern auf GitHub hilft anderen, es zu finden.",
   "No Thanks": "Nein, danke",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom verbindet sich nur zur Updatesuche mit GitHub (in „Allgemein“ abschaltbar). Es sammelt keine Daten; das Protokoll bleibt auf diesem Mac."
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom verbindet sich nur zur Updatesuche mit GitHub (in „Allgemein“ abschaltbar). Es sammelt keine Daten; das Protokoll bleibt auf diesem Mac.",
+  "Experimental": "Experimentell",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "Experimentell: mit dem Referenz-Encoder abgeglichen, aber noch nicht mit echten Kopfhörern getestet. Wenn er nicht funktioniert, schalte ihn unter „Priorität“ aus."
 }

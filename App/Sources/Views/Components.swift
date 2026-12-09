@@ -10,16 +10,16 @@ struct CodecInfo {
     let name: String
     let colors: [Color]
     let detail: String
-    let vendor: String
 
     static func of(_ id: CodecID) -> CodecInfo {
         guard let codec = A2DPCodec.codec(id: id) else {
-            return CodecInfo(id: id, name: id.rawValue, colors: [.gray, .gray], detail: "", vendor: "")
+            return CodecInfo(id: id, name: id.rawValue, colors: [.gray, .gray], detail: "")
         }
         let declaration = declaration(of: codec)
-        let detail = role(of: id).map { String(localized: "\(declaration) · \($0)") } ?? declaration
+        let note = codec.isExperimental ? String(localized: "Experimental") : role(of: id)
+        let detail = note.map { String(localized: "\(declaration) · \($0)") } ?? declaration
         return CodecInfo(id: id, name: codec.displayName, colors: codec.badgeColors.map { Color(rgb: $0.uint32Value) },
-                         detail: detail, vendor: codec.vendorName)
+                         detail: detail)
     }
 
     // Highest sample rate and bit depth from the full-capability element; the bitrate is the range of the tiers (the nominal bitrate at 48k for codecs without tiers)

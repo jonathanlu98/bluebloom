@@ -19,6 +19,7 @@ objc_library(
     deps = [
         "//Driver:protocol",
         "//third_party/libldac:ldac",
+        "//third_party/liblhdcv5:lhdcv5",
         "//third_party/sbc",
         "//third_party/libfreeaptx:freeaptx",
     ],

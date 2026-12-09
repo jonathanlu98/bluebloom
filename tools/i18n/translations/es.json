@@ -37,7 +37,7 @@
   "Audio Device": "Dispositivo de audio",
   "Automatic": "Automático",
   "Automatic (best available)": "Automático (el mejor disponible)",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "Automático: Blue Bloom se encarga cuando los auriculares admiten un códec mejor que macOS (LDAC o aptX). Si no, macOS los mantiene.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automático: Blue Bloom se encarga cuando los auriculares admiten un códec mejor que macOS (LDAC, LHDC o aptX). Si no, macOS los mantiene.",
   "Balanced · %@": "Equilibrado · %@",
   "Battery": "Batería",
   "Before you start, here's what Blue Bloom does on your Mac.": "Antes de empezar, esto es lo que Blue Bloom hace en tu Mac.",
@@ -251,5 +251,7 @@
   "Enjoying Blue Bloom?": "¿Te gusta Blue Bloom?",
   "A star on GitHub helps others find it.": "Una estrella en GitHub ayuda a otros a encontrarlo.",
   "No Thanks": "No, gracias",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom solo se conecta a GitHub para buscar actualizaciones (puede desactivarse en General). No recopila datos; su registro permanece en este Mac."
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom solo se conecta a GitHub para buscar actualizaciones (puede desactivarse en General). No recopila datos; su registro permanece en este Mac.",
+  "Experimental": "Experimental",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "Experimental: verificado con el codificador de referencia, pero aún no probado con auriculares reales. Si no funciona, desactívalo en Prioridad."
 }
