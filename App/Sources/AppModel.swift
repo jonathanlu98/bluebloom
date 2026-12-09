@@ -945,6 +945,8 @@ final class AppModel {
         awdlClient.releaseSync()
         awdlSuppressed = false
         batteryPublisher.remove()
+        // The `log stream` child would otherwise outlive the app (seen: one left running for hours after a quit)
+        rateMonitor?.stop()
         // Pause before closing the stream, so the song stops where it was heard in the headphones
         pausePlayback {
             self.stopController {

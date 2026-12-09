@@ -30,9 +30,25 @@ static NSString *const kPredicate = @"process == \"Music\" AND ((category == \"P
     return self;
 }
 
+// A `log stream` started by an earlier run that ended without stop (crash, forced quit) keeps running under launchd and keeps
+// logd filtering every log line: end those. Matched by parent launchd (PID 1) and this monitor's own predicate
++ (void)endOrphanedStreams {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pkill"];
+        task.arguments = @[@"-P", @"1", @"-U", [NSString stringWithFormat:@"%u", getuid()], @"-f", @"^/usr/bin/log stream --style compact --predicate process == \"Music\""];
+        task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+        task.standardError = [NSFileHandle fileHandleWithNullDevice];
+        [task launchAndReturnError:nil];
+        [task waitUntilExit];
+    });
+}
+
 - (void)start {
     if (_running) return;
     _running = YES;
+    [SourceRateMonitor endOrphanedStreams];
     [self readRecent];
     [self launch];
 }
