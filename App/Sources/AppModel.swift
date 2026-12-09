@@ -155,6 +155,7 @@ final class AppModel {
         if Snapshot.isActive { return }
         LogFile.start()
         BBLogMessage("Blue Bloom \(Self.versionDescription) started on macOS \(Self.osVersion) (\(Self.osBuild)), \(Self.macModel)")
+        CpuWatch.start()
         // The driver publishes the virtual device only while Blue Bloom runs (GitHub issue #3); it appears shortly after the first
         // beat, and refreshSystemState starts the controller then
         VirtualDeviceKeepAlive.start()
