@@ -1,5 +1,6 @@
 // Miscellaneous services: log file, virtual device driver installation, headphone buttons to media commands, login item, cleanup after earlier versions.
 import AppKit
+import ApplicationServices
 import BlueBloomEngine
 import BlueBloomSupport
 import Foundation
@@ -178,7 +179,13 @@ enum DriverManager {
 
 // MARK: - Headphone buttons → the system's "Now Playing" app
 
-// MediaRemote is a private framework; the MRMediaRemoteSendCommand prototype and command numbers (kMRPlay=0 … kMRPreviousTrack=5) come from community reverse engineering, and observed behavior is authoritative
+// Preferred path: post the same system-defined media key events a keyboard's play/next/previous keys send. macOS routes them
+// to whatever app currently plays (Music, Spotify, a browser, any app using MPRemoteCommandCenter), exactly like the keys on
+// the keyboard. Posting events needs the Accessibility permission; without it, fall back to MRMediaRemoteSendCommand, a
+// private framework call (prototype and command numbers kMRPlay=0 … kMRPreviousTrack=5 from community reverse engineering)
+// that recent macOS versions may ignore for apps that are not Apple's.
+// Play and pause both become the play/pause key (a toggle): A2DPSource already drops a PLAY that arrives while sound is
+// playing and a PAUSE while it is not, so the toggle cannot invert the state
 enum MediaKeys {
     private typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
     private static let send: SendCommand? = {
@@ -187,22 +194,48 @@ enum MediaKeys {
         return unsafeBitCast(symbol, to: SendCommand.self)
     }()
 
+    // NX_KEYTYPE_* from IOKit/hidsystem/ev_keymap.h
+    private static let keyPlay: Int32 = 16, keyNext: Int32 = 17, keyPrevious: Int32 = 18
+    private static var askedForAccessibility = false
+
     static func handle(_ operation: UInt8, volume: VolumeSync?) {
-        let command: UInt32
+        let key: Int32, command: UInt32
         switch Int(operation) {
-        case Int(AvrcpOperation.play.rawValue): command = 0
-        case Int(AvrcpOperation.pause.rawValue): command = 1
-        case Int(AvrcpOperation.stop.rawValue): command = 3
-        case Int(AvrcpOperation.forward.rawValue): command = 4
-        case Int(AvrcpOperation.backward.rawValue): command = 5
+        case Int(AvrcpOperation.play.rawValue): key = keyPlay; command = 0
+        case Int(AvrcpOperation.pause.rawValue): key = keyPlay; command = 1
+        case Int(AvrcpOperation.stop.rawValue): key = keyPlay; command = 3
+        case Int(AvrcpOperation.forward.rawValue): key = keyNext; command = 4
+        case Int(AvrcpOperation.backward.rawValue): key = keyPrevious; command = 5
         case Int(AvrcpOperation.volumeUp.rawValue): volume?.stepVolume(1); return
         case Int(AvrcpOperation.volumeDown.rawValue): volume?.stepVolume(-1); return
         default:
             BBLogMessage(String(format: "Headphone button 0x%02X not handled", operation))
             return
         }
+        if AXIsProcessTrusted() {
+            postMediaKey(key)
+            BBLogMessage(String(format: "Headphone button 0x%02X → media key %d posted", operation, key))
+            return
+        }
+        if !askedForAccessibility {
+            askedForAccessibility = true
+            // Shows the system prompt once per launch; the permission takes effect without restarting
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+        }
         let ok = send?(command, nil) ?? false
-        BBLogMessage(String(format: "Headphone button 0x%02X → media command %u: %@", operation, command, ok ? "sent" : "send failed"))
+        BBLogMessage(String(format: "Headphone button 0x%02X → media command %u: %@ (no Accessibility permission, so no media key)", operation, command,
+                            ok ? "sent" : "send failed"))
+    }
+
+    private static func postMediaKey(_ key: Int32) {
+        for down in [true, false] {
+            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
+            let data1 = Int((key << 16) | ((down ? 0xA : 0xB) << 8))
+            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)
+            event?.cgEvent?.post(tap: .cghidEventTap)
+        }
     }
 }
 

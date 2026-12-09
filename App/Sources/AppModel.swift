@@ -155,6 +155,7 @@ final class AppModel {
         if Snapshot.isActive { return }
         LogFile.start()
         BBLogMessage("Blue Bloom \(Self.versionDescription) started on macOS \(Self.osVersion) (\(Self.osBuild)), \(Self.macModel)")
+        CpuWatch.start()
         // The driver publishes the virtual device only while Blue Bloom runs (GitHub issue #3); it appears shortly after the first
         // beat, and refreshSystemState starts the controller then
         VirtualDeviceKeepAlive.start()
@@ -945,6 +946,8 @@ final class AppModel {
         awdlClient.releaseSync()
         awdlSuppressed = false
         batteryPublisher.remove()
+        // The `log stream` child would otherwise outlive the app (seen: one left running for hours after a quit)
+        rateMonitor?.stop()
         // Pause before closing the stream, so the song stops where it was heard in the headphones
         pausePlayback {
             self.stopController {
