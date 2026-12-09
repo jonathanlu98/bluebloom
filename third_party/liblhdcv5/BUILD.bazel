@@ -1,0 +1,48 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# License and version notes: third_party_notices in App/BUILD.bazel uses these to generate the ThirdPartyNotices.txt shipped with the app
+exports_files([
+    "LICENSE",
+    "LICENSE.kissfft",
+    "VERSION",
+])
+
+# LHDC V5 encoder (C port of the AOSP Rust encoder, Apache-2.0; src/lhdcv5_fft.c is derived from KISS FFT, BSD-3-Clause;
+# see LICENSE, LICENSE.kissfft, VERSION), plus our A2DP wrapper lhdcv5_a2dp.
+# -ffp-contract=off is required: clang fuses a*b+c into FMA instructions on arm64 by default, which rounds differently
+# from the Rust reference and changes the bitstream (2026-12-09: 90 of 352 test configurations differed with it on, none
+# with it off, on arm64 and x86_64). //tools/codectest:lhdcv5_conformance checks the output against the reference.
+# Engine only uses #include "lhdcv5_a2dp.h"; include/ is in includes for the wrapper and the tests.
+cc_library(
+    name = "lhdcv5",
+    srcs = [
+        "lhdcv5_a2dp.c",
+        "src/lhdcv5_api.c",
+        "src/lhdcv5_arith.c",
+        "src/lhdcv5_bitout.c",
+        "src/lhdcv5_cirbuf.c",
+        "src/lhdcv5_fft.c",
+        "src/lhdcv5_freq.c",
+        "src/lhdcv5_header.c",
+        "src/lhdcv5_int.h",
+        "src/lhdcv5_level.c",
+        "src/lhdcv5_math.c",
+        "src/lhdcv5_process.c",
+        "src/lhdcv5_tables.c",
+        "src/lhdcv5_workspace.c",
+    ],
+    hdrs = [
+        "include/lhdcv5_enc.h",
+        "lhdcv5_a2dp.h",
+    ],
+    copts = [
+        "-std=c99",
+        "-O2",
+        "-ffp-contract=off",
+    ],
+    includes = [
+        ".",
+        "include",
+    ],
+    visibility = ["//visibility:public"],
+)

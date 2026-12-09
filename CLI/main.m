@@ -363,14 +363,14 @@ static int CheckRemoteCodecCache(void) {
     int failures = 0;
     NSMutableArray<NSData *> *elements = [NSMutableArray array];
     for (A2DPCodec *codec in [A2DPCodec allCodecs]) [elements addObject:codec.fullCapabilityElement];
-    static const uint8_t unknown[] = { 0x00, 0xFF, 0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x00, 0x00 };  // vendor 0x053A, codec 0x4C35
+    static const uint8_t unknown[] = { 0x00, 0xFF, 0x75, 0x00, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00 };  // vendor 0x0075, codec 0x0103 (Samsung Scalable, not supported)
     [elements addObject:[NSData dataWithBytes:unknown length:sizeof(unknown)]];
     for (NSData *element in elements) {
         RemoteCodec *stale = [[RemoteCodec alloc] initWithCodec:nil name:@"Stale record" sampleRates:@[] element:element];
         NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:@[stale] requiringSecureCoding:YES error:nil];
         RemoteCodec *loaded = [NSKeyedUnarchiver unarchivedArrayOfObjectsOfClass:RemoteCodec.class fromData:archive error:nil].firstObject;
         A2DPCodec *expected = [A2DPCodec codecForElement:element];
-        NSString *expectedName = expected ? expected.displayName : @"53A/4C35";
+        NSString *expectedName = expected ? expected.displayName : @"75/103";
         BOOL ok = loaded && (loaded.codec == expected.identifier || [loaded.codec isEqualToString:expected.identifier]) &&
                   [loaded.name isEqualToString:expectedName] && (expected == nil) == (loaded.sampleRates.count == 0);
         if (!ok) {

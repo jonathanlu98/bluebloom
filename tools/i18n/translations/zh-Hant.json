@@ -37,7 +37,6 @@
   "Audio Device": "音訊裝置",
   "Automatic": "自動",
   "Automatic (best available)": "自動（最佳可用）",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC or aptX). Otherwise macOS keeps them.": "自動：耳機支援比 macOS 更好的編碼（LDAC 或 aptX）時由 Blue Bloom 接管，否則仍由 macOS 連線。",
   "Balanced · %@": "平衡 · %@",
   "Battery": "電量",
   "Before you start, here's what Blue Bloom does on your Mac.": "開始之前，先了解 Blue Bloom 會在你的 Mac 上做什麼。",
@@ -272,5 +271,8 @@
   "Experiments": "實驗開關",
   "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "用於排查斷音，目前都未經證實能避免斷音。請一次只切換一個開關來比較。隱藏不會改變開關狀態；按住 Option 鍵點按「關於」中的版本號碼可再次顯示。",
   "Experiments are now in Settings › Advanced": "實驗開關已顯示在「設定 › 進階」中",
-  "Experiments are hidden": "實驗開關已隱藏"
+  "Experiments are hidden": "實驗開關已隱藏",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "自動：耳機支援比 macOS 更好的編碼（LDAC、LHDC 或 aptX）時由 Blue Bloom 接管，否則仍由 macOS 連線。",
+  "Experimental": "實驗性",
+  "Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.": "實驗性：已與參考編碼器核對，但尚未在實際耳機上測試。如果無法正常使用，請在「優先順序」中關閉。"
 }
