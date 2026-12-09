@@ -167,7 +167,6 @@ static const size_t kAACInfoOffset = 2;  // Start of the 6-byte codec informatio
 
 - (CodecID)identifier { return CodecIDAAC; }
 - (NSString *)displayName { return @"AAC"; }
-- (NSString *)vendorName { return @"MPEG"; }
 - (NSInteger)rank { return 50; }
 - (NSArray<NSNumber *> *)badgeColors { return @[@0x338CFA, @0x40C7ED]; }
 - (NSString *)credit { return @"Apple AudioToolbox"; }
