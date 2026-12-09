@@ -24,9 +24,20 @@ enum {
     kPduGetPlayStatus = 0x30,
     kPduRegisterNotification = 0x31,
     kPduSetAbsoluteVolume = 0x50,
+    kPduSetAddressedPlayer = 0x60,
 };
 enum { kCapabilityCompanyID = 0x02, kCapabilityEventsSupported = 0x03 };
-enum { kEventPlaybackStatusChanged = 0x01, kEventTrackChanged = 0x02, kEventVolumeChanged = 0x0D };
+enum {
+    kEventPlaybackStatusChanged = 0x01,
+    kEventTrackChanged = 0x02,
+    kEventPlaybackPosChanged = 0x05,
+    kEventAvailablePlayersChanged = 0x0A,
+    kEventAddressedPlayerChanged = 0x0B,
+    kEventUidsChanged = 0x0C,
+    kEventVolumeChanged = 0x0D,
+};
+// The single player we present (AVRCP 1.4 media player selection)
+static const uint16_t kPlayerID = 1;
 enum { kStatusInvalidCommand = 0x00, kStatusInvalidParameter = 0x01 };
 enum { kPlayStatusPlaying = 0x01, kPlayStatusPaused = 0x02 };
 
@@ -180,7 +191,10 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
             break;
         }
         case kOpVendorDependent:
-            if (length >= 13) [self handleVendorCommand:bytes[10] label:label params:bytes + 13 length:length - 13];
+            // Vendor-dependent frame: AVCTP header (3) ctype, subunit, opcode, company ID (3), PDU ID at 9, packet type at 10,
+            // parameter length at 11-12, parameters from 13. Reading the PDU from byte 10 (the packet type, always 0) rejected
+            // every command from the headphones, so WH-1000XM5 gave up on Blue Bloom as a player and sent no button presses
+            if (length >= 13) [self handleVendorCommand:bytes[9] label:label params:bytes + 13 length:length - 13];
             break;
         default: {
             NSMutableData *frame = [NSMutableData dataWithBytes:bytes + 3 length:length - 3];
@@ -204,7 +218,11 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
                 uint8_t reply[] = { kCapabilityCompanyID, 1, 0x00, 0x19, 0x58 };
                 [self respondVendor:label ctype:kCtypeStable pdu:pdu params:reply length:sizeof(reply)];
             } else if (length >= 1 && params[0] == kCapabilityEventsSupported) {
-                uint8_t reply[] = { kCapabilityEventsSupported, 2, kEventPlaybackStatusChanged, kEventTrackChanged };
+                // Present a full AVRCP 1.4 player, as a phone does. With only playback status and track changed, WH-1000XM5
+                // asked for these capabilities and then never subscribed to anything nor sent a single button press
+                // (2026-11-30, 13 connections): headphones may check for the events a 1.4 target must support
+                uint8_t reply[] = { kCapabilityEventsSupported, 6, kEventPlaybackStatusChanged, kEventTrackChanged, kEventPlaybackPosChanged,
+                                    kEventAvailablePlayersChanged, kEventAddressedPlayerChanged, kEventUidsChanged };
                 [self respondVendor:label ctype:kCtypeStable pdu:pdu params:reply length:sizeof(reply)];
             } else {
                 uint8_t error = kStatusInvalidParameter;
@@ -220,6 +238,18 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
                 // Browsing not supported: an all-zero track identifier means "current track selected" (AVRCP 1.4 and later)
                 uint8_t reply[9] = { kEventTrackChanged };
                 [self respondVendor:label ctype:kCtypeInterim pdu:pdu params:reply length:sizeof(reply)];
+            } else if (length >= 1 && params[0] == kEventPlaybackPosChanged) {
+                uint8_t reply[] = { kEventPlaybackPosChanged, 0xFF, 0xFF, 0xFF, 0xFF };  // position unknown
+                [self respondVendor:label ctype:kCtypeInterim pdu:pdu params:reply length:sizeof(reply)];
+            } else if (length >= 1 && params[0] == kEventAvailablePlayersChanged) {
+                uint8_t reply[] = { kEventAvailablePlayersChanged };
+                [self respondVendor:label ctype:kCtypeInterim pdu:pdu params:reply length:sizeof(reply)];
+            } else if (length >= 1 && params[0] == kEventAddressedPlayerChanged) {
+                uint8_t reply[] = { kEventAddressedPlayerChanged, kPlayerID >> 8, kPlayerID & 0xFF, 0x00, 0x00 };  // player ID, UID counter
+                [self respondVendor:label ctype:kCtypeInterim pdu:pdu params:reply length:sizeof(reply)];
+            } else if (length >= 1 && params[0] == kEventUidsChanged) {
+                uint8_t reply[] = { kEventUidsChanged, 0x00, 0x00 };
+                [self respondVendor:label ctype:kCtypeInterim pdu:pdu params:reply length:sizeof(reply)];
             } else {
                 uint8_t error = kStatusInvalidParameter;
                 [self respondVendor:label ctype:kCtypeRejected pdu:pdu params:&error length:1];
@@ -231,12 +261,18 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
             [self respondVendor:label ctype:kCtypeStable pdu:pdu params:reply length:sizeof(reply)];
             break;
         }
+        case kPduSetAddressedPlayer: {
+            uint8_t status = 0x04;  // operation completed without error
+            [self respondVendor:label ctype:kCtypeAccepted pdu:pdu params:&status length:1];
+            break;
+        }
         case kPduGetElementAttributes: {
             uint8_t none = 0;  // no track information provided
             [self respondVendor:label ctype:kCtypeStable pdu:pdu params:&none length:1];
             break;
         }
         default: {
+            [self log:[NSString stringWithFormat:@"AVRCP: rejecting unsupported headphones command PDU 0x%02X", pdu]];
             uint8_t error = kStatusInvalidCommand;
             [self respondVendor:label ctype:kCtypeRejected pdu:pdu params:&error length:1];
             break;
