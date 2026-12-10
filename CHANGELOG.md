@@ -2,6 +2,30 @@
 
 All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0, and versions with a suffix such as 1.2.0-alpha.1, are pre-releases.
 
+## [1.2.0-alpha.2] - 2026-12-10
+
+The second pre-release for trying LHDC V5 (#12). Like the first, Blue Bloom's update check won't offer it to anyone. To go back, install 1.1.2 from Releases over this version.
+
+### Changed
+
+- Adaptive bitrate (SBC, AAC and LHDC V5) tries higher bitrates more carefully:
+  - A step up that drops back at any point of its 30-second trial (60 seconds with Wi-Fi on 2.4 GHz) counts as failed, not only one that drops back within 3 seconds. Each bitrate keeps its own record.
+  - A bitrate that keeps failing is tried less and less often. For a big step, such as LHDC V5 from 480 to 900 kbps, that now goes up to every 30 minutes instead of every 5.
+  - Bitrates that failed are tried again soon when your Mac's Wi-Fi leaves 2.4 GHz or turns off, when you change a bitrate setting, and when the headphones connect again after 10 minutes or more.
+
+### Fixed
+
+- The headphones list could show the same headphones twice, both checked (#12).
+
+### How to help
+
+If you have LHDC V5 headphones, please tell us how they do in #12 or with the **Headphones report** form, with the zip from Settings › Advanced › Export Diagnostics…. If playback isn't smooth, it helps a lot to compare a few minutes of each, using the menu next to the codec badge: Codec › AAC, then LHDC V5 at a fixed 900 kbps and at 320 kbps. Which ones play smoothly tells us whether the link or adaptive bitrate is the limit.
+
+### Known issues
+
+- LHDC V5 has been tried with one pair of headphones so far (#12): it works, but adaptive bitrate kept falling back from 900 kbps on that Mac, and playback wasn't as smooth as with macOS's own AAC, especially with Wi-Fi on 2.4 GHz. We're looking into it.
+- Otherwise the same as 1.2.0-alpha.1.
+
 ## [1.2.0-alpha.1] - 2026-12-09
 
 A pre-release for trying LHDC V5 (#12). Blue Bloom's update check only looks at stable versions: it won't offer this one to anyone, and once 1.2.0 is out it will offer that to you. To go back, install 1.1.2 from Releases over this version.

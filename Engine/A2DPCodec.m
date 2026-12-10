@@ -50,6 +50,20 @@ BOOL A2DPWiFiOn24GHzCached(void) {
     return atomic_load_explicit(&gWiFiOn24GHzCache, memory_order_relaxed) == 1;
 }
 
+int A2DPWiFiCoexistenceRank(void) {
+    CWInterface *iface = [CWWiFiClient sharedWiFiClient].interface;
+    if (!iface) return -1;
+    if (!iface.powerOn || iface.activePHYMode == kCWPHYModeNone) return 2;
+    CWChannel *channel = iface.wlanChannel;
+    if (!channel) return -1;
+    switch (channel.channelBand) {
+        case kCWChannelBand2GHz: return 0;
+        case kCWChannelBand5GHz:
+        case kCWChannelBand6GHz: return 1;
+        default: return -1;
+    }
+}
+
 NSString *A2DPWiFiSummary(void) {
     CWInterface *iface = [CWWiFiClient sharedWiFiClient].interface;
     if (!iface) return @"unavailable";
