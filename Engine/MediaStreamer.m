@@ -56,6 +56,8 @@ static const double kDepthWarmupSeconds = 1;
 // Live capture: queued capture up to one arrival chunk (PCMSource chunkFrames, at most kPCMSourceMaxChunkSeconds) plus this
 // much fetch jitter (the virtual device is fetched every 10 ms) is the normal arrival cadence, not a backlog
 static const double kCaptureJitterSeconds = 0.012;
+// The same with the virtual device, fetched every 20 ms (SystemAudio kPollIntervalNs)
+static const double kVirtualDeviceJitterSeconds = 0.022;
 // Live capture send pacing (token bucket, in frames). Core Audio may hand over 50-85 ms of sound at once (IO buffers of
 // 2400/4096/4800 frames); encoding and writing it as fast as the socket takes it pours it into the headphones within a few
 // ms, eats their 40-75 ms jitter buffer and shows up as "buffer full". Instead encode at most a little faster than real
@@ -85,6 +87,12 @@ static const double kRealtimeConstraintSeconds = 0.0015;
 // When a pump ran late, the next one waits at least this long, so a control call blocked on the lock always gets it
 static const double kMinimumWaitSeconds = 0.0002;
 static const char kMediaThreadName[] = "bluebloom.media";
+// Event-driven live capture (the virtual device, SystemAudioSource dataHandler): the media thread does not keep the 2 ms grid
+// while nothing can be sent. It sleeps until new sound arrives, until the pacing budget lets the next encode out, or at most
+// kIdleWaitSeconds (adaptive bitrate, stats and stall checks keep going); the 2 ms grid only while a packet waits for the send
+// buffer. A fixed 2 ms grid wakes the CPU 500 times a second for the whole session, often with nothing to send
+// (streamer_pacing, LDAC 48 kHz, 20 ms arrivals: 189 of the 500 read nothing from the source)
+static const double kIdleWaitSeconds = 0.05;
 
 // The streamer whose media thread this is (NULL on every other thread)
 static _Thread_local const void *tMediaThreadOwner;
@@ -189,6 +197,9 @@ static void *MediaThreadMain(void *context) {
     BOOL _lateSettled;
     // Live capture: the source reports its arrival chunk size (PCMSource chunkFrames)
     BOOL _sourceReportsChunks;
+    BOOL _eventDriven;              // the virtual device announces new sound (dataHandler): sleep between arrivals
+    BOOL _dataArrived;              // _lock: set by the data handler, cleared by the media thread before each pump
+    double _captureJitterSeconds;
     // Live capture send pacing: frames that may still be encoded now, and when it was last refilled
     double _paceBudgetFrames;
     uint64_t _lastPaceTicks;
@@ -204,6 +215,8 @@ static void *MediaThreadMain(void *context) {
         _label = [label copy];
         _capture = [source respondsToSelector:@selector(availableFrames)];
         _sourceReportsChunks = _capture && [source respondsToSelector:@selector(chunkFrames)];
+        _eventDriven = _capture && [source isKindOfClass:SystemAudioSource.class] && ((SystemAudioSource *)source).signalsData;
+        _captureJitterSeconds = _eventDriven ? kVirtualDeviceJitterSeconds : kCaptureJitterSeconds;
         _pcm = [NSMutableData dataWithLength:encoder.framesPerCall * kPCMBytesPerSample];
         _pending = [NSMutableArray array];
         _notifications = [NSMutableArray array];
@@ -324,7 +337,16 @@ static void *MediaThreadMain(void *context) {
     _lastAbrTicks = mach_absolute_time();
     [self resetPacing];
     _running = YES;
+    _dataArrived = NO;
     pthread_mutex_unlock(&_lock);
+    if (_eventDriven) {
+        // Weak: a fetch running while the streamer goes away finds nil (stopThread clears the handler first anyway)
+        __weak typeof(self) weakSelf = self;
+        ((SystemAudioSource *)_source).dataHandler = ^{
+            typeof(self) strongSelf = weakSelf;
+            if (strongSelf) [strongSelf dataArrived];
+        };
+    }
 
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -362,6 +384,7 @@ static void *MediaThreadMain(void *context) {
 // With _lifecycleLock held, not on the media thread: stop the media thread, wake it if it is waiting, and join it. On return
 // it no longer runs, so nothing more is sent
 - (void)stopThread {
+    if (_eventDriven) ((SystemAudioSource *)_source).dataHandler = nil;
     pthread_mutex_lock(&_lock);
     _running = NO;
     pthread_cond_signal(&_cond);
@@ -388,8 +411,21 @@ static void *MediaThreadMain(void *context) {
         }
         [self postNotifications];
         if (!_running) break;
-        deadline += period;
         uint64_t now = mach_absolute_time();
+        double idle = _eventDriven ? [self eventWaitSeconds] : 0;
+        if (idle > 0) {
+            // Event driven: off the grid until the data handler, the pacing budget or the idle limit wakes it
+            deadline = now + MAX(BBSecondsToTicks(idle), minimumWait);
+            while (_running && !_dataArrived && now < deadline) {
+                struct timespec wait = RelativeTimespec(deadline - now);
+                pthread_cond_timedwait_relative_np(&_cond, &_lock, &wait);
+                now = mach_absolute_time();
+            }
+            _dataArrived = NO;
+            deadline = now;
+            continue;
+        }
+        deadline += period;
         // Late (held off, or a long pump): continue the grid from now rather than catching up with back-to-back pumps
         if (deadline < now + minimumWait) deadline = now + minimumWait;
         while (_running && now < deadline) {
@@ -397,9 +433,31 @@ static void *MediaThreadMain(void *context) {
             pthread_cond_timedwait_relative_np(&_cond, &_lock, &wait);
             now = mach_absolute_time();
         }
+        _dataArrived = NO;
     }
     pthread_mutex_unlock(&_lock);
     tMediaThreadOwner = NULL;
+}
+
+// The fetch thread: new sound is readable. Wakes the media thread if it sleeps (event driven)
+- (void)dataArrived {
+    pthread_mutex_lock(&_lock);
+    _dataArrived = YES;
+    pthread_cond_signal(&_cond);
+    pthread_mutex_unlock(&_lock);
+}
+
+// On the media thread with _lock held, after a pump (event driven): how long to sleep. 0 keeps the 2 ms grid (a packet waits
+// for the send buffer, or the encoder has not put out its first packet yet); else until the pacing budget allows the next
+// encode while enough sound waits, or the idle limit while it doesn't (new sound wakes it earlier)
+- (double)eventWaitSeconds {
+    if (_failed || _pending.count > 0 || _framesPerPacket <= 0) return 0;
+    size_t perCall = _encoder.framesPerCall;
+    if ((size_t)[_source availableFrames] < perCall) return kIdleWaitSeconds;
+    double missing = (double)perCall - _paceBudgetFrames;
+    if (missing <= 0) return 0;
+    // Refilled at no less than kPaceRate: at the wake-up the budget is there
+    return MIN(missing / (_rate * kPaceRate), kIdleWaitSeconds);
 }
 
 // On the media thread with _lock held: hand the handler calls queued during the pump to the main queue, never calling out
@@ -480,7 +538,7 @@ static void *MediaThreadMain(void *context) {
 
 // Live capture: frames that may sit in the capture queue as part of the normal arrival cadence (one chunk plus fetch jitter)
 - (double)captureBaselineFrames {
-    double baseline = _rate * kCaptureJitterSeconds;
+    double baseline = _rate * _captureJitterSeconds;
     if (_sourceReportsChunks) baseline += MIN((double)[_source chunkFrames], _rate * kPCMSourceMaxChunkSeconds);
     return baseline;
 }
