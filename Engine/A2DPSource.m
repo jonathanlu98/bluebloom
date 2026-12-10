@@ -821,7 +821,9 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     };
     _avrcp.operationHandler = ^(AvrcpOperation operation) {
         typeof(self) strongSelf = weakSelf;
-        if (strongSelf && strongSelf->_remoteOperationHandler) strongSelf->_remoteOperationHandler(operation);
+        if (!strongSelf || !strongSelf->_remoteOperationHandler) return;
+        BOOL playing = strongSelf->_state == SourceStateStreaming && strongSelf->_systemAudio.secondsSinceSound < 1;
+        strongSelf->_remoteOperationHandler(operation, playing);
     };
     _avrcp.closedHandler = ^{
         typeof(self) strongSelf = weakSelf;

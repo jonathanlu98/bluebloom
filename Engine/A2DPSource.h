@@ -112,8 +112,9 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 @property (nonatomic, copy, nullable) void (^statusHandler)(LinkStatus status, double sampleRate, int batteryPercent);
 // When the headphones' AVRCP channel is grabbed and they support absolute volume, reports headphone volume 0–127; reports -1 when the AVRCP channel is lost
 @property (nonatomic, copy, nullable) void (^remoteVolumeHandler)(int volume);
-// Headphone button presses (AvrcpOperation values)
-@property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation);
+// Headphone button presses (AvrcpOperation values); soundPlaying says whether sound was streaming within the last second,
+// for a handler that turns play and pause into a toggle
+@property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation, BOOL soundPlaying);
 // Set headphone volume 0–127 via AVRCP; returns NO when there is no AVRCP channel
 - (BOOL)setRemoteVolume:(int)volume;
 - (void)start;

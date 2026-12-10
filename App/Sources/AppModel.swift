@@ -340,8 +340,10 @@ final class AppModel {
                 if self?.settings.volumeSync == true || volume < 0 { self?.volumeSync.remoteVolumeChanged(volume) }
             }
         }
-        controller.remoteOperationHandler = { [weak self] operation in
-            MainActor.assumeIsolated { MediaKeys.handle(operation, volume: self?.volumeSync) }
+        controller.remoteOperationHandler = { [weak self] operation, soundPlaying in
+            MainActor.assumeIsolated {
+                MediaKeys.handle(operation, soundPlaying: soundPlaying, asKeys: self?.settings.buttonsAsMediaKeys == true, volume: self?.volumeSync)
+            }
         }
         volumeSync.sendVolumeHandler = { [weak self, weak controller] volume in
             MainActor.assumeIsolated {
@@ -705,6 +707,11 @@ final class AppModel {
     }
 
     // Enables or disables automatic AWDL suppression while streaming; installs the privileged helper on demand when first enabled
+    func setButtonsAsMediaKeys(_ enabled: Bool) {
+        settings.buttonsAsMediaKeys = enabled
+        if enabled { MediaKeys.requestAccess() }
+    }
+
     func setPauseAWDLWhileStreaming(_ enabled: Bool) {
         guard !Snapshot.isActive else { return }
         if !enabled {
