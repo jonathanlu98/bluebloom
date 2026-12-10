@@ -296,6 +296,10 @@ struct AudioPane: View {
                     Text("Sync volume with the headphones")
                     Text("The Mac volume controls the headphone amplifier (absolute volume) instead of attenuating the signal.")
                 }
+                Toggle(isOn: $settings.handOverForCalls) {
+                    Text("Use the headphones for calls")
+                    Text("While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.")
+                }
             } header: {
                 Text("Playback")
             }
