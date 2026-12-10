@@ -4,6 +4,7 @@ import ApplicationServices
 import BlueBloomEngine
 import BlueBloomSupport
 import Foundation
+import Security
 import ServiceManagement
 
 // MARK: - Log
@@ -209,19 +210,46 @@ enum MediaKeys {
     // A press found the permission missing and showed the prompt; cleared once a press finds it granted
     private static var askedSinceTrusted = false
 
-    // Called when the setting is turned on, and by the first press that finds the permission missing
-    // Not trusted: first clear this app's own Accessibility entry, then show the system prompt (approved 2026-12-10). An entry
-    // left by an earlier build with another code signature stays listed and switched on in System Settings, but no longer
-    // applies to this one, and while it is there macOS shows no prompt: the permission would look given and the buttons
-    // would do nothing. tccutil only resets the entry of the given bundle identifier and needs no administrator rights.
-    // Once per launch: a stale entry can only come from before this launch, and clearing again would remove the entry the
-    // prompt just added, so it would not show in System Settings (seen 2026-12-10: a second press 1.7 s after the prompt)
-    private static var clearedThisLaunch = false
+    // Called when the setting is turned on, and by the first press that finds the permission missing.
+    // Not trusted: show the system prompt. Only when this is a new build (after a reinstall), first clear this app's own
+    // Accessibility entry (approved 2026-12-10: "only at a new reinstall, not at every launch"). An entry left by an earlier
+    // build with another code signature stays listed and switched on in System Settings, but no longer applies to this one,
+    // and while it is there macOS shows no prompt: the permission would look given and the buttons would do nothing. The
+    // build is told apart by its code directory hash; the last build that was trusted or cleared the entry is remembered, so
+    // the same build never clears it again: not at a relaunch, not when the setting is turned on again, and not after the
+    // user switched the entry off. tccutil only resets the entry of the given bundle identifier and needs no administrator rights
+    private static let buildKey = "AccessibilityBuild"
+
+    // This build's code directory hash (hex), nil if it cannot be read
+    private static let buildID: String? = {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let unique = (info as NSDictionary?)?[kSecCodeInfoUnique] as? Data else { return nil }
+        return unique.map { String(format: "%02x", $0) }.joined()
+    }()
+
+    // The permission works for this build: remember it, so a later missing permission is the user's choice, not a stale entry
+    private static func rememberTrustedBuild() {
+        guard let buildID, UserDefaults.standard.string(forKey: buildKey) != buildID else { return }
+        UserDefaults.standard.set(buildID, forKey: buildKey)
+    }
+
+    // At launch: a build that already has the permission is remembered, before the user might switch it off
+    static func noteLaunch() {
+        if canPostKeys { rememberTrustedBuild() }
+    }
 
     static func requestAccess() {
-        guard !canPostKeys else { return }
-        if !clearedThisLaunch, let bundleID = Bundle.main.bundleIdentifier {
-            clearedThisLaunch = true
+        guard !canPostKeys else {
+            rememberTrustedBuild()
+            return
+        }
+        if let buildID, UserDefaults.standard.string(forKey: buildKey) != buildID, let bundleID = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.set(buildID, forKey: buildKey)
             let reset = Process()
             reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             reset.arguments = ["reset", "Accessibility", bundleID]
@@ -230,12 +258,12 @@ enum MediaKeys {
             do {
                 try reset.run()
                 reset.waitUntilExit()
-                BBLogMessage("Accessibility: no permission, cleared this app's entry (tccutil exit \(reset.terminationStatus)) and asking again")
+                BBLogMessage("Accessibility: no permission on a new build, cleared this app's old entry (tccutil exit \(reset.terminationStatus)) and asking again")
             } catch {
-                BBLogMessage("Accessibility: no permission, could not clear this app's entry (\(error.localizedDescription)); asking again")
+                BBLogMessage("Accessibility: no permission on a new build, could not clear this app's old entry (\(error.localizedDescription)); asking again")
             }
         } else {
-            BBLogMessage("Accessibility: no permission, asking again")
+            BBLogMessage("Accessibility: no permission, asking for it")
         }
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
@@ -267,6 +295,7 @@ enum MediaKeys {
                 return
             }
             askedSinceTrusted = false
+            rememberTrustedBuild()
             if key == keyPlay && (command == 0) == soundPlaying {
                 BBLogMessage(String(format: "Headphone button 0x%02X ignored: sound is %@", operation, soundPlaying ? "already playing" : "not playing"))
                 return
