@@ -19,8 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Headphones volume 0–127 (AVRCP absolute volume); -1 means there is currently no AVRCP channel
 @property (nonatomic, copy, nullable) void (^remoteVolumeHandler)(int volume);
-// Headphones button press (an AvrcpOperation value)
-@property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation);
+// Headphones button press (an AvrcpOperation value) and whether sound was streaming within the last second
+@property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation, BOOL soundPlaying);
 // Set the headphones volume via AVRCP; returns NO when there is no AVRCP channel
 - (BOOL)setRemoteVolume:(int)volume;
 

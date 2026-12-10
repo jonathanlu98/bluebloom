@@ -296,6 +296,10 @@ struct AudioPane: View {
                     Text("Sync volume with the headphones")
                     Text("The Mac volume controls the headphone amplifier (absolute volume) instead of attenuating the signal.")
                 }
+                Toggle(isOn: Binding(get: { settings.buttonsAsMediaKeys }, set: { model.setButtonsAsMediaKeys($0) })) {
+                    Text("Headphone buttons as media keys")
+                    Text("For players that ignore the headphone buttons. Needs the Accessibility permission; a press wakes a sleeping display.")
+                }
             } header: {
                 Text("Playback")
             }

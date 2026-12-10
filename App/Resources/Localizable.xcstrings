@@ -5054,6 +5054,52 @@
         }
       }
     },
+    "For players that ignore the headphone buttons. Needs the Accessibility permission; a press wakes a sleeping display.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für Player, die die Kopfhörertasten ignorieren. Erfordert die Bedienungshilfen-Berechtigung; ein Druck weckt einen schlafenden Bildschirm."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para reproductores que ignoran los botones de los auriculares. Requiere el permiso de Accesibilidad; una pulsación activa una pantalla en reposo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pour les lecteurs qui ignorent les boutons du casque. Nécessite l’autorisation Accessibilité ; un appui réveille un écran en veille."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘッドフォンのボタンに反応しないプレーヤー向けです。アクセシビリティの許可が必要で、押すとスリープ中のディスプレイが点灯します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "헤드폰 버튼을 무시하는 플레이어용입니다. 손쉬운 사용 권한이 필요하며, 누르면 잠자기 중인 디스플레이가 켜집니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适用于不响应耳机按键的播放器。需要“辅助功能”权限；按下按键会唤醒休眠的显示器。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "適用於不回應耳機按鍵的播放器。需要「輔助使用」權限；按下按鍵會喚醒休眠中的顯示器。"
+          }
+        }
+      }
+    },
     "Forget Detected Codecs": {
       "localizations": {
         "de": {
@@ -5234,6 +5280,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "由 macOS 處理"
+          }
+        }
+      }
+    },
+    "Headphone buttons as media keys": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopfhörertasten als Medientasten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Botones de los auriculares como teclas multimedia"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boutons du casque comme touches multimédia"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘッドフォンのボタンをメディアキーとして使う"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "헤드폰 버튼을 미디어 키로 사용"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将耳机按键用作媒体键"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將耳機按鍵用作媒體鍵"
           }
         }
       }
