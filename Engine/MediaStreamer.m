@@ -90,8 +90,8 @@ static const char kMediaThreadName[] = "bluebloom.media";
 // Event-driven live capture (the virtual device, SystemAudioSource dataHandler): the media thread does not keep the 2 ms grid
 // while nothing can be sent. It sleeps until new sound arrives, until the pacing budget lets the next encode out, or at most
 // kIdleWaitSeconds (adaptive bitrate, stats and stall checks keep going); the 2 ms grid only while a packet waits for the send
-// buffer. A fixed 2 ms grid wakes the CPU 500 times a second for the whole session, most of the time with nothing to send
-// (1.1.0 measured 2026-11-30: about 229 empty wakeups a second)
+// buffer. A fixed 2 ms grid wakes the CPU 500 times a second for the whole session, often with nothing to send
+// (streamer_pacing, LDAC 48 kHz, 20 ms arrivals: 189 of the 500 read nothing from the source)
 static const double kIdleWaitSeconds = 0.05;
 
 // The streamer whose media thread this is (NULL on every other thread)
