@@ -419,6 +419,12 @@ static void *MediaThreadMain(void *context) {
     pthread_mutex_unlock(&_lock);
 }
 
+- (void)restartAdaptiveBitrate {
+    pthread_mutex_lock(&_lock);
+    if ([_encoder respondsToSelector:@selector(restartAdaptiveBitrate)]) [_encoder restartAdaptiveBitrate];
+    pthread_mutex_unlock(&_lock);
+}
+
 - (BOOL)replaceEncoderWith:(id<A2DPEncoder> _Nullable (^)(void))factory {
     pthread_mutex_lock(&_lock);
     id<A2DPEncoder> previous = _encoder;

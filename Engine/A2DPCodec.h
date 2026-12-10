@@ -100,6 +100,9 @@ extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
 - (void)tickAdaptiveBitrate:(double)dt queueDepth:(NSUInteger)depth;
 // Adaptive encoders: hold one tier lower for this long, ahead of radio activity known to be coming (BitrateAdapter braceFor:)
 - (void)braceFor:(double)seconds;
+// Adaptive encoders: the radio conditions improved (Wi-Fi left 2.4 GHz or went off) or the user changed the bitrate settings, so
+// forget earlier failed raises and try higher tiers again (BitrateAdapter restartProbing)
+- (void)restartAdaptiveBitrate;
 // RTP sequence number and timestamp of the next packet. When the encoder is replaced while streaming (MediaStreamer replaceEncoderWith:) the new encoder continues counting from the old one, so the headphones do not see packet loss or reordering
 @property (nonatomic) uint16_t rtpSequence;
 @property (nonatomic) uint32_t rtpTimestamp;
@@ -177,6 +180,9 @@ BOOL A2DPWiFiOn24GHz(void);
 BOOL A2DPWiFiOn24GHzCached(void);
 // Privacy-safe Wi-Fi band/width summary for logs (e.g. "2.4 GHz (20 MHz)", "5 GHz (80 MHz)", "not connected", "off"; no SSID, BSSID or channel number)
 NSString *A2DPWiFiSummary(void);
+// How much Wi-Fi competes with Bluetooth for the radio: 0 on 2.4 GHz, 1 on 5 or 6 GHz, 2 off or not connected; -1 when not known
+// (no interface, or connected on a band not reported, which happens briefly while roaming). Higher leaves Bluetooth more airtime
+int A2DPWiFiCoexistenceRank(void);
 
 // RTP header (RFC 3550, 12 bytes, network byte order): V=2, no padding/extension/CSRC
 static const size_t kRTPHeaderBytes = 12;

@@ -36,6 +36,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)pause;
 // Has an adaptive encoder hold one tier lower for this long (A2DPEncoder braceFor:, media thread held off)
 - (void)braceFor:(double)seconds;
+// Has an adaptive encoder try higher tiers again (A2DPEncoder restartAdaptiveBitrate, media thread held off)
+- (void)restartAdaptiveBitrate;
 - (void)logTotals;
 @end
 

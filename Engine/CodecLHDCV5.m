@@ -180,6 +180,10 @@ static int IndexForQuality(NSInteger quality, int maxIndex, int minIndex) {
     [_adapter braceFor:seconds];
 }
 
+- (void)restartAdaptiveBitrate {
+    [_adapter restartProbing];
+}
+
 // Applies in place when only the bitrate tier changed (everything else the encoder was opened with is the same)
 - (BOOL)applyConfiguration:(CodecConfiguration *)configuration {
     NSDictionary *p = configuration.parameters;

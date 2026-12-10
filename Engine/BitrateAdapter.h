@@ -1,10 +1,15 @@
 // BitrateAdapter: moves up and down between a few bitrate tiers (tier 0 is the highest) by send queue depth, for codecs without built-in adaptive bitrate (SBC, AAC and codec plugins;
 // LDAC uses libldac's own ABR). Before each encode the encoder feeds in the queue depth once (packets, MediaStreamer queueDepth, normally 0;
 // the streamer reports 0 for the first second after the stream opens or resumes from pause) and the audio duration of that encode, and changes encoding parameters when the tier changes.
-// A backlog of ≥3 packets (about 50 ms) drops one tier, ≥6 packets drops two, then waits 0.5 seconds before looking again; 4 seconds in a row without backlog raises one tier.
-// Raise backoff follows LDAC (ldac_a2dp.h ldac_abr_guard): if a raise drops back within 3 seconds, that tier is locked out, starting at 30 seconds, doubling on each failure, up to 300 seconds;
-// holding at that tier or higher for 30 seconds resets it. Backoff state is kept across instances by key (reused when the stream reopens after idle suspend or after reconfiguring), and the lockout time has the wall-clock gap deducted.
-// Used only on the streaming queue.
+// A backlog of ≥3 packets (about 50 ms) drops one tier, ≥6 packets drops two, then waits 0.5 seconds before looking again; 8 seconds in a row without backlog raises one tier
+// (15 seconds on 2.4 GHz Wi-Fi).
+// Each raise is on trial until it has held for 30 seconds (60 on 2.4 GHz Wi-Fi), also while a raise further up is tried. Dropping below the tier during the trial locks that tier out, starting at 30 seconds
+// (120 on 2.4 GHz Wi-Fi), doubling on each failure in a row, up to 300 seconds (600). A raise of 1.5x or more over the tier below (LHDC V5 480 → 900 kbps) keeps
+// doubling up to 30 minutes once it has failed 3 times in a row. Each tier keeps its own lockout and backoff; holding a tier for the trial clears them for that tier and the ones below.
+// Backoff state is kept across instances by key (reused when the stream reopens after idle suspend or after reconfiguring, not when it was saved more than 10 minutes ago),
+// and the lockout time has the wall-clock gap deducted. restartProbing (and forgetSavedResults for saved state) clears it all when the radio conditions improve or the user
+// changes the bitrate settings.
+// Used only on the streaming queue, except braceFor:, restartProbing and forgetSavedResults.
 
 #import <Foundation/Foundation.h>
 
@@ -25,6 +30,12 @@ NS_ASSUME_NONNULL_BEGIN
 // at the next update, drop one tier and stay at or below it for this long. Not counted as congestion, so no tier is locked out.
 // Any queue
 - (void)braceFor:(double)seconds;
+// The radio conditions improved (Wi-Fi left 2.4 GHz or went off) or the user changed the bitrate settings: at the next update, forget
+// every failed raise and its lockout, so higher tiers are tried again after the usual calm period. Any queue
+- (void)restartProbing;
+// Forget the results saved by every key. An adapter alive now no longer saves its own when released, unless restartProbing has
+// taken effect on it since. Any queue
++ (void)forgetSavedResults;
 @end
 
 NS_ASSUME_NONNULL_END

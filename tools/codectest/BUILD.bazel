@@ -119,6 +119,23 @@ cc_binary(
     deps = [":rate_converter_lib"],
 )
 
+# Adaptive bitrate policy test: Engine/BitrateAdapter on simulated time against a model link → backoff of a big step the link never
+# holds (LHDC V5 480 → 900 kbps), small steps staying at the cap, late failures, holding, restartProbing, saved results. Runs in
+# about a second. bazel test //tools/codectest:bitrate_adapter or bazel run //tools/codectest:bitrate_adapter; exit code is 0
+# when everything passes
+objc_library(
+    name = "bitrate_adapter_lib",
+    testonly = True,
+    srcs = ["bitrate_adapter.m"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "bitrate_adapter",
+    size = "small",
+    deps = [":bitrate_adapter_lib"],
+)
+
 # Live capture streaming test: MediaStreamer fed in Core Audio sized bursts (50-85 ms IO buffers) through SystemAudioSource,
 # writing into a socketpair read by a simulated link (healthy, then throttled and released) → send pacing, queue depth, LDAC
 # ABR and BitrateAdapter (SBC) tier changes, chunk size estimate, file playback. Runs in real time (about 45 s).

@@ -5,6 +5,7 @@
 #include <math.h>
 #import "BBExperiments.h"
 #import "BBLog.h"
+#import "BitrateAdapter.h"
 #import "A2DPProtocol.h"
 #import "ClassicXPC.h"
 #import "MediaStreamer.h"
@@ -300,6 +301,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     uint64_t _suspendedTicks;
     uint64_t _streamingSinceTicks;
     BOOL _wifi24GHz;
+    int _wifiRank;  // A2DPWiFiCoexistenceRank() last seen while streaming, -1 not known
     uint16_t _encoderMTU;
     uint64_t _lastWiFiCheckTicks;
     BOOL _testFinished;
@@ -325,6 +327,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
         _endpoints = [NSMutableArray array];
         _failedCodecs = [NSMutableDictionary dictionary];
         _unsettableRates = [NSMutableSet set];
+        _wifiRank = -1;
         _options = [CodecOptions new];
         _useGetAllCapabilities = YES;
         _batteryPercent = -1;
@@ -1889,6 +1892,7 @@ static const double kQuietPollInterval = 0.02;
             return;
         }
         _wifi24GHz = A2DPWiFiOn24GHz();
+        _wifiRank = A2DPWiFiCoexistenceRank();
         _lastWiFiCheckTicks = mach_absolute_time();
         _encoderMTU = [_codec effectiveMTUForOutMTU:_media.outMTU prefer2DH5:_wifi24GHz];
         NSString *wifiSummary = A2DPWiFiSummary();
@@ -1918,6 +1922,7 @@ static const double kQuietPollInterval = 0.02;
             _wifi24GHz = wifi24;
             [self applyEffectiveMTUIfNeeded];
         }
+        [self noteWiFiConditions];
     }
     BBLog(@"START accepted, streaming %@", _configuration.summary);
     BOOL resumed = _idleSuspended || _remoteSuspended;
@@ -1946,6 +1951,21 @@ static const double kQuietPollInterval = 0.02;
 
 - (void)braceFor:(double)seconds {
     if (_state == SourceStateStreaming) [_streamer braceFor:seconds];
+}
+
+// After the encoder has followed a Wi-Fi band change (applyEffectiveMTUIfNeeded), so the request reaches the encoder in use.
+// Wi-Fi moving off 2.4 GHz or going off leaves Bluetooth more airtime, so bitrates that failed before may hold now: forget
+// those failures (adaptive bitrate would otherwise wait up to 30 minutes to try them again). Moves the other way keep them.
+// A band not reported (briefly, while roaming) changes nothing
+- (void)noteWiFiConditions {
+    int rank = A2DPWiFiCoexistenceRank();
+    if (rank < 0) return;
+    if (_wifiRank >= 0 && rank > _wifiRank) {
+        BBLog(@"Wi-Fi now %@, leaving Bluetooth more airtime: trying higher bitrates again", A2DPWiFiSummary());
+        [BitrateAdapter forgetSavedResults];
+        [_streamer restartAdaptiveBitrate];
+    }
+    _wifiRank = rank;
 }
 
 - (double)droppedSeconds {
@@ -2053,6 +2073,7 @@ static const double kQuietPollInterval = 0.02;
             _wifi24GHz = wifi24;
             [self applyEffectiveMTUIfNeeded];
         }
+        [self noteWiFiConditions];
     }
 
     // Test harness: suspend and resume after fixed times, without depending on the audio source going silent
@@ -2120,11 +2141,17 @@ static const double kQuietPollInterval = 0.02;
 
 - (void)updateOptions:(CodecOptions *)options {
     BOOL newPreference = options.preferredCodec && ![options.preferredCodec isEqualToString:_options.preferredCodec ?: @""];
+    // The user changed a bitrate setting: whatever adaptive bitrate learned about failed raises no longer applies
+    BOOL bitrateChanged = _options && (![options.presets isEqualToDictionary:_options.presets ?: @{}] || options.aacBitrate != _options.aacBitrate ||
+                                       options.aacVBR != _options.aacVBR || options.sbcXQ != _options.sbcXQ ||
+                                       options.sbcAdaptive != _options.sbcAdaptive || options.aacAdaptive != _options.aacAdaptive);
     _options = [options copy];
+    if (bitrateChanged) [BitrateAdapter forgetSavedResults];
     // The user just changed the preferred codec: retry it even if it failed before (other setting changes do not clear
     // failures, to avoid repeated retries interrupting playback)
     if (newPreference) [_failedCodecs removeObjectForKey:_options.preferredCodec];
     [self reconsiderConfiguration:@"Codec options changed"];
+    if (bitrateChanged && _state == SourceStateStreaming) [_streamer restartAdaptiveBitrate];
 }
 
 - (void)setDesiredSampleRate:(double)rate {

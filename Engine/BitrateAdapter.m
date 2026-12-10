@@ -9,10 +9,19 @@ static const NSUInteger kDropDepth = 3;
 static const NSUInteger kDropTwoDepth = 6;
 static const double kDropInterval = 0.5;     // after dropping a tier, wait this long before looking again (even at a lower bitrate the backlog takes a while to drain)
 static const double kRaiseSeconds = 8;
-static const double kProbeFailSeconds = 3;
 static const double kProbeHoldSeconds = 30;
 static const double kBackoffInitial = 30;
 static const double kBackoffMax = 300;
+// A raise to a tier this many times the bitrate of the one below is a big step: it fails more often and costs more when it does than
+// the small steps of other ladders (LDAC at most 1.5x). LHDC V5 has no tier between 480/500 and 900 kbps. Once a big step has failed
+// kBigStepFailures times in a row its lockout keeps doubling up to kBigStepBackoffMax instead of stopping at BackoffMax(); a change of
+// radio conditions (restartProbing) still has it tried again at once. Observed 2026-12-10 (MacBook Pro M1 Pro, LHDC V5 earbuds): the link
+// never held 900 kbps, and with the 300 s cap every raise to it failed within 0.2-0.7 s, 11 times in 53 minutes, each with a short stall
+static const double kBigStepRatio = 1.5;
+static const int kBigStepFailures = 3;
+static const double kBigStepBackoffMax = 1800;
+// Saved results older than this (wall clock) are not reused: the radio conditions have likely changed since
+static const double kSavedResultsMaxAge = 600;
 
 // Automatic on 2.4 GHz Wi-Fi (or always when BBExperiments.slowABR is on): wait longer before trying a higher tier and
 // much longer after a failed attempt, so the bitrate does not bounce between two tiers under 2.4 GHz radio coexistence
@@ -22,32 +31,47 @@ static double ProbeHoldSeconds(void) { return UseSlowRecovery() ? 60 : kProbeHol
 static double BackoffInitial(void) { return UseSlowRecovery() ? 120 : kBackoffInitial; }
 static double BackoffMax(void) { return UseSlowRecovery() ? 600 : kBackoffMax; }
 
-// Persisted in kbps (not tier index) so switching to a different bitrate ladder (e.g. SBC XQ → SBC, or AAC 320k → 192k)
-// never applies one ladder's tier index to an unrelated bitrate
 typedef struct {
-    double ceilingKbps;  // highest bitrate (kbps) allowed while locked out (0 = not locked)
-    double remaining;    // how much longer to stay locked
-    double backoff;
-    double failedKbps;   // bitrate (kbps) of the most recent failed trial raise (0 = none)
-    CFAbsoluteTime savedAt;
-} Guard;
+    double lockedUntil;  // adapter clock (seconds) until which raising to this tier is not allowed (0 = not locked)
+    double backoff;      // lockout after the next failed raise (0 = no failure since the tier last held or was reset)
+    int failures;        // failed raises to this tier in a row
+    bool onTrial;        // raised to and not yet held for ProbeHoldSeconds(); a raise further up does not end it
+    double trialStart;   // adapter clock of that raise
+} TierState;
 
-static NSMutableDictionary<NSString *, NSValue *> *gGuards;
-static os_unfair_lock gGuardLock = OS_UNFAIR_LOCK_INIT;
+// Saved per tier by bitrate (kbps), not tier index, so a different bitrate ladder under the same key (e.g. SBC XQ → SBC, AAC 320k → 192k,
+// LHDC V5 at 44.1 kHz → 48 kHz) never applies one ladder's results to an unrelated bitrate
+typedef struct {
+    double kbps;
+    double lockedUntil;  // wall clock (CFAbsoluteTime) until which the tier stays locked out (0 = not locked)
+    double backoff;
+    int failures;
+} SavedTier;
+
+@interface BBSavedAdapterResults : NSObject
+@property (nonatomic) CFAbsoluteTime savedAt;
+@property (nonatomic, copy) NSArray<NSValue *> *tiers;  // SavedTier
+@end
+
+@implementation BBSavedAdapterResults
+@end
+
+static NSMutableDictionary<NSString *, BBSavedAdapterResults *> *gSaved;
+static uint64_t gGeneration;  // forgetSavedResults count: an adapter saves its results only if it has seen the latest one
+static os_unfair_lock gSavedLock = OS_UNFAIR_LOCK_INIT;
 
 @implementation BitrateAdapter {
     NSString *_name;
     NSString *_key;
     NSArray<NSNumber *> *_tierKbps;
     int _tierCount;
+    TierState *_states;
+    NSArray<NSValue *> *_otherTiers;  // saved results for bitrates not on this ladder, saved again unchanged
+    uint64_t _generation;
     double _clock;      // duration of audio encoded so far (seconds)
     double _calmSince, _lastDrop;
-    int _ceiling;
-    double _ceilingUntil, _backoff;
-    int _probeTier;     // tier just raised to and still under observation (-1 none)
-    double _probeStart;
-    double _failedKbps; // bitrate (kbps) of the most recent failed trial raise (0 none): only holding at it or higher counts as the link improving and resets the backoff
     _Atomic(double) _bracePending;  // braceFor: seconds requested, taken at the next update
+    _Atomic(bool) _restartPending;  // restartProbing requested, taken at the next update
     double _braceUntil;
     int _braceTier;     // highest tier allowed until _braceUntil
 }
@@ -58,57 +82,85 @@ static os_unfair_lock gGuardLock = OS_UNFAIR_LOCK_INIT;
         _key = [key copy];
         _tierKbps = [tierKbps copy];
         _tierCount = (int)tierKbps.count;
+        _states = calloc((size_t)MAX(_tierCount, 1), sizeof(TierState));
         _tier = MAX(0, MIN(start, _tierCount - 1));
-        _ceiling = -1;
-        _probeTier = -1;
-        _failedKbps = 0;
-        _backoff = BackoffInitial();
-        os_unfair_lock_lock(&gGuardLock);
-        NSValue *saved = gGuards[key];
-        os_unfair_lock_unlock(&gGuardLock);
-        if (saved && _tierCount > 0) {
-            Guard guard;
-            [saved getValue:&guard size:sizeof guard];
-            double topKbps = _tierKbps[0].doubleValue;
-            // Only carry over backoff when this ladder actually reaches the bitrate that failed
-            if (guard.failedKbps > 0 && guard.failedKbps <= topKbps + 0.5) {
-                _backoff = guard.backoff > 0 ? guard.backoff : BackoffInitial();
-                _failedKbps = guard.failedKbps;
-            }
-            double remaining = guard.remaining - (CFAbsoluteTimeGetCurrent() - guard.savedAt);
-            if (guard.ceilingKbps > 0 && remaining > 0 && topKbps > guard.ceilingKbps + 0.5) {
-                int ceiling = _tierCount - 1;
-                for (int i = 0; i < _tierCount; i++) {
-                    if (_tierKbps[i].doubleValue <= guard.ceilingKbps + 0.5) {
-                        ceiling = i;
-                        break;
-                    }
-                }
-                _ceiling = ceiling;
-                _ceilingUntil = remaining;
-                if (_ceiling > _tier) {
-                    _tier = _ceiling;
-                    BBLog(@"%@ adaptive bitrate: reusing the previous stream's result, starting at %.0f kbps, trying a higher tier in %.0f s", _name, self.kbps, remaining);
-                }
-            }
-        }
+        os_unfair_lock_lock(&gSavedLock);
+        _generation = gGeneration;
+        BBSavedAdapterResults *saved = gSaved[key];
+        os_unfair_lock_unlock(&gSavedLock);
+        if (saved && _tierCount > 0) [self loadSaved:saved];
     }
     return self;
 }
 
+- (void)loadSaved:(BBSavedAdapterResults *)saved {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    double age = now - saved.savedAt;
+    if (age > kSavedResultsMaxAge) {
+        BBLog(@"%@ adaptive bitrate: the previous stream's results are %.0f minutes old, starting afresh", _name, age / 60);
+        return;
+    }
+    NSMutableArray<NSValue *> *others = [NSMutableArray array];
+    for (NSValue *value in saved.tiers) {
+        SavedTier tier;
+        [value getValue:&tier size:sizeof tier];
+        int index = [self tierForKbps:tier.kbps];
+        if (index < 0) {
+            [others addObject:value];
+            continue;
+        }
+        _states[index].backoff = tier.backoff;
+        _states[index].failures = tier.failures;
+        // The adapter clock starts at 0, so the time left is the lockout's end
+        if (tier.lockedUntil > now) _states[index].lockedUntil = tier.lockedUntil - now;
+    }
+    _otherTiers = others;
+    int start = _tier;
+    while (_tier < _tierCount - 1 && _states[_tier].lockedUntil > 0) _tier++;
+    if (_tier != start) {
+        BBLog(@"%@ adaptive bitrate: reusing the previous stream's result, starting at %.0f kbps, trying %.0f kbps again in %.0f s", _name, self.kbps,
+              _tierKbps[start].doubleValue, _states[start].lockedUntil);
+    }
+}
+
 - (void)dealloc {
-    BOOL blocking = _ceiling >= 0 && _ceiling < _tierCount && _clock < _ceilingUntil;
-    Guard guard = {
-        blocking ? _tierKbps[_ceiling].doubleValue : 0,
-        blocking ? _ceilingUntil - _clock : 0,
-        _backoff,
-        _failedKbps,
-        CFAbsoluteTimeGetCurrent(),
-    };
-    os_unfair_lock_lock(&gGuardLock);
-    if (!gGuards) gGuards = [NSMutableDictionary dictionary];
-    gGuards[_key] = [NSValue valueWithBytes:&guard objCType:@encode(Guard)];
-    os_unfair_lock_unlock(&gGuardLock);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    NSMutableArray<NSValue *> *tiers = [NSMutableArray arrayWithArray:_otherTiers ?: @[]];
+    for (int i = 0; i < _tierCount; i++) {
+        TierState state = _states[i];
+        if (state.backoff <= 0 && state.failures == 0 && state.lockedUntil <= _clock) continue;
+        SavedTier tier = {
+            _tierKbps[i].doubleValue,
+            state.lockedUntil > _clock ? now + (state.lockedUntil - _clock) : 0,
+            state.backoff,
+            state.failures,
+        };
+        [tiers addObject:[NSValue valueWithBytes:&tier objCType:@encode(SavedTier)]];
+    }
+    BBSavedAdapterResults *results = [BBSavedAdapterResults new];
+    results.savedAt = now;
+    results.tiers = tiers;
+    os_unfair_lock_lock(&gSavedLock);
+    if (_generation == gGeneration) {
+        if (!gSaved) gSaved = [NSMutableDictionary dictionary];
+        gSaved[_key] = results;
+    }
+    os_unfair_lock_unlock(&gSavedLock);
+    free(_states);
+}
+
++ (void)forgetSavedResults {
+    os_unfair_lock_lock(&gSavedLock);
+    gGeneration++;
+    [gSaved removeAllObjects];
+    os_unfair_lock_unlock(&gSavedLock);
+}
+
+- (int)tierForKbps:(double)kbps {
+    for (int i = 0; i < _tierCount; i++) {
+        if (fabs(_tierKbps[i].doubleValue - kbps) < 0.5) return i;
+    }
+    return -1;
 }
 
 - (double)kbps {
@@ -123,7 +175,12 @@ static os_unfair_lock gGuardLock = OS_UNFAIR_LOCK_INIT;
 - (void)jumpToTier:(int)tier {
     _tier = MAX(_topTier, MIN(tier, _tierCount - 1));
     _calmSince = _clock;
-    _probeTier = -1;
+    [self endTrials];
+}
+
+// Trials that can no longer be judged (a brace or a jump moved the tier for another reason): neither held nor failed
+- (void)endTrials {
+    for (int i = 0; i < _tierCount; i++) _states[i].onTrial = false;
 }
 
 - (void)moveTo:(int)tier reason:(NSString *)reason {
@@ -135,52 +192,72 @@ static os_unfair_lock gGuardLock = OS_UNFAIR_LOCK_INIT;
     atomic_store(&_bracePending, seconds);
 }
 
+- (void)restartProbing {
+    atomic_store(&_restartPending, true);
+}
+
+// A raise to tier did not hold through its trial: lock it out for its backoff, then double the backoff for next time
+- (void)lockOut:(int)tier heldFor:(double)held {
+    TierState *state = &_states[tier];
+    state->onTrial = false;
+    if (state->backoff <= 0) state->backoff = BackoffInitial();
+    state->failures++;
+    state->lockedUntil = _clock + state->backoff;
+    BBLog(@"%@ adaptive bitrate: link cannot sustain %.0f kbps (dropped after %.1f s), not trying this tier again for %.0f s", _name,
+          _tierKbps[tier].doubleValue, held, state->backoff);
+    BOOL bigStep = tier + 1 < _tierCount && _tierKbps[tier].doubleValue >= _tierKbps[tier + 1].doubleValue * kBigStepRatio;
+    double cap = bigStep && state->failures >= kBigStepFailures ? MAX(BackoffMax(), kBigStepBackoffMax) : BackoffMax();
+    state->backoff = MIN(state->backoff * 2, cap);
+}
+
 - (BOOL)updateWithDepth:(NSUInteger)depth seconds:(double)seconds {
     _clock += seconds;
+    if (atomic_exchange(&_restartPending, false)) {
+        memset(_states, 0, sizeof(TierState) * (size_t)_tierCount);
+        _otherTiers = nil;
+        _calmSince = _clock;
+        os_unfair_lock_lock(&gSavedLock);
+        _generation = gGeneration;
+        os_unfair_lock_unlock(&gSavedLock);
+        BBLog(@"%@ adaptive bitrate: forgot earlier failed raises, trying higher tiers again", _name);
+    }
     double brace = atomic_exchange(&_bracePending, 0.0);
     if (brace > 0) {
         _braceUntil = _clock + brace;
         _braceTier = MIN(_tier + 1, _tierCount - 1);
         _calmSince = _clock;
         if (_braceTier != _tier) {
-            _probeTier = -1;
+            [self endTrials];
             [self moveTo:_braceTier reason:[NSString stringWithFormat:@"bracing for Bluetooth scanning for %.0f s", brace]];
             return YES;
         }
     }
-    BOOL blocking = _ceiling >= 0 && _clock < _ceilingUntil;
-    if (!blocking) _ceiling = -1;
     if (depth > 0) _calmSince = _clock;
     int drop = _clock - _lastDrop < kDropInterval ? 0 : depth >= kDropTwoDepth ? 2 : depth >= kDropDepth ? 1 : 0;
     if (drop && _tier < _tierCount - 1) {
         int tier = MIN(_tier + drop, _tierCount - 1);
-        if (_probeTier >= 0 && tier > _probeTier && _clock - _probeStart < kProbeFailSeconds) {
-            if (_failedKbps <= 0) _backoff = BackoffInitial();
-            _failedKbps = _tierKbps[_probeTier].doubleValue;
-            _ceiling = _probeTier + 1;
-            _ceilingUntil = _clock + _backoff;
-            BBLog(@"%@ adaptive bitrate: link cannot sustain %.0f kbps, not trying this tier again for %.0f s", _name, _tierKbps[_probeTier].doubleValue, _backoff);
-            _backoff = MIN(_backoff * 2, BackoffMax());
+        // Dropping below a tier still on trial means the link cannot hold it, however long it lasted (a raise that only
+        // failed after 3 s used to count as holding, and was tried again 15 s later). Trials at or below the new tier go on
+        for (int i = 0; i < tier; i++) {
+            if (_states[i].onTrial) [self lockOut:i heldFor:_clock - _states[i].trialStart];
         }
-        _probeTier = -1;
         _lastDrop = _clock;
         [self moveTo:tier reason:[NSString stringWithFormat:@"backlog %lu packets", (unsigned long)depth]];
         return YES;
     }
-    if (_probeTier >= 0 && _clock - _probeStart >= ProbeHoldSeconds()) {
-        // Failing at tier A, dropping lower, then settling at a tier below A does not show that A can hold, so do not reset (same as ldac_a2dp.c guard_after_abr)
-        if (_failedKbps <= 0 || _tierKbps[_probeTier].doubleValue + 0.5 >= _failedKbps) {
-            _backoff = BackoffInitial();
-            _failedKbps = 0;
-        }
-        _probeTier = -1;
+    for (int i = 0; i < _tierCount; i++) {
+        if (!_states[i].onTrial || _clock - _states[i].trialStart < ProbeHoldSeconds()) continue;
+        // The tier held through its trial: it and every tier below it can be tried freely again. Higher tiers keep their
+        // results: failing at tier A, dropping lower, then holding a tier below A does not show that A can hold
+        for (int j = i; j < _tierCount; j++) _states[j] = (TierState){ 0 };
+        break;
     }
     if (depth == 0 && _clock - _calmSince >= RaiseSeconds() && _tier > _topTier) {
         int tier = _tier - 1;
-        if (_ceiling >= 0 && tier < _ceiling) return NO;
+        if (_states[tier].lockedUntil > _clock) return NO;
         if (_clock < _braceUntil && tier < _braceTier) return NO;
-        _probeTier = tier;
-        _probeStart = _clock;
+        _states[tier].onTrial = true;
+        _states[tier].trialStart = _clock;
         _calmSince = _clock;
         [self moveTo:tier reason:[NSString stringWithFormat:@"no backlog for %.0f s", RaiseSeconds()]];
         return YES;
