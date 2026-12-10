@@ -348,6 +348,12 @@ enum MediaKeys {
         events.forEach { $0.post(tap: .cghidEventTap) }
         return true
     }
+
+    // Calls: resume the Now Playing app after a call (a MediaRemote play, not a toggle)
+    static func resumeAfterCall() {
+        let ok = send?(0, nil) ?? false
+        BBLogMessage("Call: asked the Now Playing app to play again: \(ok ? "sent" : "send failed")")
+    }
 }
 
 // MARK: - Login item

@@ -19,6 +19,7 @@ enum SettingsKey {
     static let autoSwitchOutput = "AutoSwitchOutput"
     static let volumeSync = "VolumeSync"
     static let buttonsAsMediaKeys = "ButtonsAsMediaKeys"
+    static let handOverForCalls = "HandOverForCalls"
     static let menuBarStyle = "MenuBarStyle"
     static let language = "Language"
     static let acceptedNotice = "AcceptedNotice"
@@ -86,6 +87,8 @@ final class AppSettings {
     // commands. Off by default, as asked in the review of PR #13 (2026-12-10): a posted key wakes a sleeping display, counts as
     // user input (BraceOnUserReturn) and needs the Accessibility permission
     var buttonsAsMediaKeys: Bool { didSet { defaults.set(buttonsAsMediaKeys, forKey: SettingsKey.buttonsAsMediaKeys) } }
+    // Calls (2026-12-10): hand the headphones to macOS while a program uses a microphone, take them back afterwards
+    var handOverForCalls: Bool { didSet { defaults.set(handOverForCalls, forKey: SettingsKey.handOverForCalls) } }
     var menuBarStyle: MenuBarStyle { didSet { defaults.set(menuBarStyle.rawValue, forKey: SettingsKey.menuBarStyle) } }
     // Version of the first-run notice the user has seen and accepted (WelcomeView.noticeVersion); headphones are not taken over until the latest one is accepted
     var acceptedNotice: Int { didSet { defaults.set(acceptedNotice, forKey: SettingsKey.acceptedNotice) } }
@@ -149,6 +152,7 @@ final class AppSettings {
         autoSwitchOutput = defaults.bool(forKey: SettingsKey.autoSwitchOutput)
         volumeSync = defaults.bool(forKey: SettingsKey.volumeSync)
         buttonsAsMediaKeys = defaults.bool(forKey: SettingsKey.buttonsAsMediaKeys)
+        handOverForCalls = defaults.bool(forKey: SettingsKey.handOverForCalls)
         menuBarStyle = MenuBarStyle(rawValue: defaults.string(forKey: SettingsKey.menuBarStyle) ?? "") ?? .icon
         acceptedNotice = defaults.integer(forKey: SettingsKey.acceptedNotice)
         untestedSystemAllowed = defaults.integer(forKey: SettingsKey.untestedSystemAllowed)
