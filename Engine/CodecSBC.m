@@ -147,6 +147,10 @@ static __weak SBCEncoder *gCurrentEncoder;
     [_adapter braceFor:seconds];
 }
 
+- (void)restartAdaptiveBitrate {
+    [_adapter restartProbing];
+}
+
 // Applies in place when only the adaptive switch changed (other parameter changes need reconfiguration)
 - (BOOL)applyConfiguration:(CodecConfiguration *)configuration {
     NSDictionary *p = configuration.parameters;

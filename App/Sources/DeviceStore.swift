@@ -84,13 +84,22 @@ final class DeviceStore {
         bluetoothOn = IOBluetoothHostController.default()?.powerState == kBluetoothHCIPowerStateON
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         let accessories = BatteryLevels.accessories()
-        devices = paired.filter(Self.isAudioSink).map { device in
+        // macOS can list the same headphones more than once among paired devices (seen on macOS 27.2: two identical rows, both
+        // selected, since rows are matched by address). Keep one per address, the connected one when they differ
+        var unique: [String: IOBluetoothDevice] = [:]
+        for device in paired where Self.isAudioSink(device) {
+            let address = device.addressString ?? ""
+            if let kept = unique[address], kept.isConnected() || !device.isConnected() { continue }
+            unique[address] = device
+        }
+        devices = unique.values.map { device in
             let connected = device.isConnected()
             return BluetoothDevice(address: device.addressString ?? "", name: device.name ?? device.addressString ?? "?",
                                    isConnected: connected, minorClass: device.deviceClassMinor,
                                    battery: connected ? BatteryLevels.system(device, accessories: accessories) : nil)
         }
-        .sorted { ($0.isConnected ? 0 : 1, $0.name) < ($1.isConnected ? 0 : 1, $1.name) }
+        // The address breaks ties between headphones of the same name, so their order does not change between refreshes
+        .sorted { ($0.isConnected ? 0 : 1, $0.name, $0.address) < ($1.isConnected ? 0 : 1, $1.name, $1.address) }
         watcher.watchDisconnects(paired.filter { $0.isConnected() })
     }
 
