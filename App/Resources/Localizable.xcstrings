@@ -11179,6 +11179,52 @@
         }
       }
     },
+    "Use the headphones for calls": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopfhörer für Anrufe verwenden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar los auriculares para llamadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser le casque pour les appels"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通話にヘッドフォンを使う"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화에 헤드폰 사용"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通话时使用耳机"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通話時使用耳機"
+          }
+        }
+      }
+    },
     "Variable bitrate": {
       "localizations": {
         "de": {
@@ -11687,6 +11733,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "Blue Bloom 連接期間，其他 App 無法使用耳機的麥克風——包括通話、聽寫與錄音。"
+          }
+        }
+      }
+    },
+    "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solange eine App ein Mikrofon verwendet, übergibt Blue Bloom die Kopfhörer an macOS, damit der Anruf ihr Mikrofon nutzt, und übernimmt sie 5 s nach dem Anruf wieder."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mientras una app usa un micrófono, Blue Bloom cede los auriculares a macOS para que la llamada use su micrófono, y los recupera 5 s después de la llamada."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tant qu’une app utilise un micro, Blue Bloom confie le casque à macOS pour que l’appel utilise son micro, puis le reprend 5 s après l’appel."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリがマイクを使用している間、Blue Bloom はヘッドフォンを macOS に渡し、通話でヘッドフォンのマイクを使えるようにします。通話終了の 5 秒後に再び引き継ぎます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱이 마이크를 사용하는 동안 Blue Bloom이 헤드폰을 macOS에 넘겨 통화에서 헤드폰 마이크를 쓸 수 있게 하고, 통화가 끝나고 5초 후에 다시 가져옵니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当有 App 使用麦克风时，Blue Bloom 会把耳机交给 macOS，让通话使用耳机的麦克风，并在通话结束 5 秒后重新接管。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "當有 App 使用麥克風時，Blue Bloom 會把耳機交給 macOS，讓通話使用耳機的麥克風，並在通話結束 5 秒後重新接管。"
           }
         }
       }
