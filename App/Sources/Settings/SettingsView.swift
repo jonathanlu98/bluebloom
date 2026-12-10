@@ -300,6 +300,10 @@ struct AudioPane: View {
                     Text("Headphone buttons as media keys")
                     Text("For players that ignore the headphone buttons. Needs the Accessibility permission; a press wakes a sleeping display.")
                 }
+                Toggle(isOn: $settings.handOverForCalls) {
+                    Text("Use the headphones for calls")
+                    Text("While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.")
+                }
             } header: {
                 Text("Playback")
             }

@@ -68,6 +68,21 @@ enum AudioOutput {
     }
 
     @discardableResult
+    static func setDefaultInput(_ device: AudioObjectID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var value = device
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+                                          UInt32(MemoryLayout<AudioObjectID>.size), &value) == noErr
+    }
+
+    // The headphones' devices as macOS publishes them while it holds their audio: UIDs "<address>:output" / "<address>:input"
+    // (address with "-", upper case)
+    static func headphonesDevice(address: String, input: Bool) -> AudioObjectID? {
+        let key = address.replacingOccurrences(of: ":", with: "-").uppercased()
+        return device(uid: "\(key):\(input ? "input" : "output")")
+    }
+
     static func setDefaultOutput(_ device: AudioObjectID) -> Bool {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                  mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
