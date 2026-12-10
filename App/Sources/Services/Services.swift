@@ -210,8 +210,33 @@ enum MediaKeys {
     private static var askedSinceTrusted = false
 
     // Called when the setting is turned on, and by the first press that finds the permission missing
+    // Not trusted: first clear this app's own Accessibility entry, then show the system prompt (approved 2026-12-10). An entry
+    // left by an earlier build with another code signature stays listed and switched on in System Settings, but no longer
+    // applies to this one, and while it is there macOS shows no prompt: the permission would look given and the buttons
+    // would do nothing. tccutil only resets the entry of the given bundle identifier and needs no administrator rights.
+    // Once per launch: a stale entry can only come from before this launch, and clearing again would remove the entry the
+    // prompt just added, so it would not show in System Settings (seen 2026-12-10: a second press 1.7 s after the prompt)
+    private static var clearedThisLaunch = false
+
     static func requestAccess() {
         guard !canPostKeys else { return }
+        if !clearedThisLaunch, let bundleID = Bundle.main.bundleIdentifier {
+            clearedThisLaunch = true
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", "Accessibility", bundleID]
+            reset.standardOutput = FileHandle.nullDevice
+            reset.standardError = FileHandle.nullDevice
+            do {
+                try reset.run()
+                reset.waitUntilExit()
+                BBLogMessage("Accessibility: no permission, cleared this app's entry (tccutil exit \(reset.terminationStatus)) and asking again")
+            } catch {
+                BBLogMessage("Accessibility: no permission, could not clear this app's entry (\(error.localizedDescription)); asking again")
+            }
+        } else {
+            BBLogMessage("Accessibility: no permission, asking again")
+        }
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
