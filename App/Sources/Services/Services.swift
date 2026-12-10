@@ -1,5 +1,6 @@
 // Miscellaneous services: log file, virtual device driver installation, headphone buttons to media commands, login item, cleanup after earlier versions.
 import AppKit
+import ApplicationServices
 import BlueBloomEngine
 import BlueBloomSupport
 import Foundation
@@ -178,7 +179,17 @@ enum DriverManager {
 
 // MARK: - Headphone buttons → the system's "Now Playing" app
 
-// MediaRemote is a private framework; the MRMediaRemoteSendCommand prototype and command numbers (kMRPlay=0 … kMRPreviousTrack=5) come from community reverse engineering, and observed behavior is authoritative
+// By default the buttons become MRMediaRemoteSendCommand calls, a private framework call (prototype and command numbers
+// kMRPlay=0 … kMRPreviousTrack=5 from community reverse engineering) that recent macOS versions may ignore for some players.
+// With the "Headphone buttons as media keys" setting (off by default, as asked in the review of PR #13, 2026-12-10) they
+// become the same system-defined media key events a keyboard's play/next/previous keys send, which macOS routes to whatever
+// app currently plays. The setting picks one path, with no fallback between them (approved 2026-12-10): on, the buttons only
+// become media keys; off, only MediaRemote. Posting events needs the Accessibility permission, checked at every press: with
+// the setting on and the permission missing (never given, or revoked while the app runs) the press sends nothing and the
+// system prompt asks for it, once until it is granted again; granted, the next press works without a relaunch.
+// Play and pause both become the play/pause key, a toggle, so a PLAY that arrives while sound plays and a PAUSE / STOP while
+// it does not are dropped: the headphones send them from the status Blue Bloom reported, which can lag by up to the 200 ms
+// idle tick, and the toggle would invert the state. MediaRemote commands are not toggles and are never dropped
 enum MediaKeys {
     private typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
     private static let send: SendCommand? = {
@@ -187,22 +198,70 @@ enum MediaKeys {
         return unsafeBitCast(symbol, to: SendCommand.self)
     }()
 
-    static func handle(_ operation: UInt8, volume: VolumeSync?) {
-        let command: UInt32
+    // NX_KEYTYPE_* from IOKit/hidsystem/ev_keymap.h
+    private static let keyPlay: Int32 = 16, keyNext: Int32 = 17, keyPrevious: Int32 = 18
+
+    // Whether events can be posted right now, asked at every press. AXIsProcessTrusted follows the permission while the app
+    // runs, both ways (tested 2026-12-10, macOS 27.2: granting and revoking took effect at the next press);
+    // CGPreflightPostEventAccess keeps the answer it had at launch, so it is not used here
+    static var canPostKeys: Bool { AXIsProcessTrusted() }
+
+    // A press found the permission missing and showed the prompt; cleared once a press finds it granted
+    private static var askedSinceTrusted = false
+
+    // Called when the setting is turned on, and by the first press that finds the permission missing
+    static func requestAccess() {
+        guard !canPostKeys else { return }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    static func handle(_ operation: UInt8, soundPlaying: Bool, asKeys: Bool, volume: VolumeSync?) {
+        let key: Int32, command: UInt32
         switch Int(operation) {
-        case Int(AvrcpOperation.play.rawValue): command = 0
-        case Int(AvrcpOperation.pause.rawValue): command = 1
-        case Int(AvrcpOperation.stop.rawValue): command = 3
-        case Int(AvrcpOperation.forward.rawValue): command = 4
-        case Int(AvrcpOperation.backward.rawValue): command = 5
+        case Int(AvrcpOperation.play.rawValue): key = keyPlay; command = 0
+        case Int(AvrcpOperation.pause.rawValue): key = keyPlay; command = 1
+        case Int(AvrcpOperation.stop.rawValue): key = keyPlay; command = 3
+        case Int(AvrcpOperation.forward.rawValue): key = keyNext; command = 4
+        case Int(AvrcpOperation.backward.rawValue): key = keyPrevious; command = 5
         case Int(AvrcpOperation.volumeUp.rawValue): volume?.stepVolume(1); return
         case Int(AvrcpOperation.volumeDown.rawValue): volume?.stepVolume(-1); return
         default:
             BBLogMessage(String(format: "Headphone button 0x%02X not handled", operation))
             return
         }
+        if asKeys {
+            guard canPostKeys else {
+                let ask = !askedSinceTrusted
+                BBLogMessage(String(format: "Headphone button 0x%02X not sent: media keys are on but Blue Bloom has no Accessibility permission%@",
+                                    operation, ask ? " (asking for it)" : ""))
+                if ask {
+                    askedSinceTrusted = true
+                    requestAccess()
+                }
+                return
+            }
+            askedSinceTrusted = false
+            if key == keyPlay && (command == 0) == soundPlaying {
+                BBLogMessage(String(format: "Headphone button 0x%02X ignored: sound is %@", operation, soundPlaying ? "already playing" : "not playing"))
+                return
+            }
+            postMediaKey(key)
+            BBLogMessage(String(format: "Headphone button 0x%02X → media key %d posted", operation, key))
+            return
+        }
         let ok = send?(command, nil) ?? false
         BBLogMessage(String(format: "Headphone button 0x%02X → media command %u: %@", operation, command, ok ? "sent" : "send failed"))
+    }
+
+    private static func postMediaKey(_ key: Int32) {
+        for down in [true, false] {
+            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
+            let data1 = Int((key << 16) | ((down ? 0xA : 0xB) << 8))
+            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)
+            event?.cgEvent?.post(tap: .cghidEventTap)
+        }
     }
 }
 
