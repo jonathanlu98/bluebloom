@@ -1,8 +1,10 @@
 // Miscellaneous services: log file, virtual device driver installation, headphone buttons to media commands, login item, cleanup after earlier versions.
 import AppKit
+import ApplicationServices
 import BlueBloomEngine
 import BlueBloomSupport
 import Foundation
+import Security
 import ServiceManagement
 
 // MARK: - Log
@@ -178,7 +180,17 @@ enum DriverManager {
 
 // MARK: - Headphone buttons → the system's "Now Playing" app
 
-// MediaRemote is a private framework; the MRMediaRemoteSendCommand prototype and command numbers (kMRPlay=0 … kMRPreviousTrack=5) come from community reverse engineering, and observed behavior is authoritative
+// By default the buttons become MRMediaRemoteSendCommand calls, a private framework call (prototype and command numbers
+// kMRPlay=0 … kMRPreviousTrack=5 from community reverse engineering) that recent macOS versions may ignore for some players.
+// With the "Headphone buttons as media keys" setting (off by default, as asked in the review of PR #13, 2026-12-10) they
+// become the same system-defined media key events a keyboard's play/next/previous keys send, which macOS routes to whatever
+// app currently plays. The setting picks one path, with no fallback between them (approved 2026-12-10): on, the buttons only
+// become media keys; off, only MediaRemote. Posting events needs the Accessibility permission, checked at every press: with
+// the setting on and the permission missing (never given, or revoked while the app runs) the press sends nothing and the
+// system prompt asks for it, once until it is granted again; granted, the next press works without a relaunch.
+// Play and pause both become the play/pause key, a toggle, so a PLAY that arrives while sound plays and a PAUSE / STOP while
+// it does not are dropped: the headphones send them from the status Blue Bloom reported, which can lag by up to the 200 ms
+// idle tick, and the toggle would invert the state. MediaRemote commands are not toggles and are never dropped
 enum MediaKeys {
     private typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
     private static let send: SendCommand? = {
@@ -187,22 +199,123 @@ enum MediaKeys {
         return unsafeBitCast(symbol, to: SendCommand.self)
     }()
 
-    static func handle(_ operation: UInt8, volume: VolumeSync?) {
-        let command: UInt32
+    // NX_KEYTYPE_* from IOKit/hidsystem/ev_keymap.h
+    private static let keyPlay: Int32 = 16, keyNext: Int32 = 17, keyPrevious: Int32 = 18
+
+    // Whether events can be posted right now, asked at every press. AXIsProcessTrusted follows the permission while the app
+    // runs, both ways (tested 2026-12-10, macOS 27.2: granting and revoking took effect at the next press);
+    // CGPreflightPostEventAccess keeps the answer it had at launch, so it is not used here
+    static var canPostKeys: Bool { AXIsProcessTrusted() }
+
+    // A press found the permission missing and showed the prompt; cleared once a press finds it granted
+    private static var askedSinceTrusted = false
+
+    // Called when the setting is turned on, and by the first press that finds the permission missing.
+    // Not trusted: show the system prompt. Only when this is a new build (after a reinstall), first clear this app's own
+    // Accessibility entry (approved 2026-12-10: "only at a new reinstall, not at every launch"). An entry left by an earlier
+    // build with another code signature stays listed and switched on in System Settings, but no longer applies to this one,
+    // and while it is there macOS shows no prompt: the permission would look given and the buttons would do nothing. The
+    // build is told apart by its code directory hash; the last build that was trusted or cleared the entry is remembered, so
+    // the same build never clears it again: not at a relaunch, not when the setting is turned on again, and not after the
+    // user switched the entry off. tccutil only resets the entry of the given bundle identifier and needs no administrator rights
+    private static let buildKey = "AccessibilityBuild"
+
+    // This build's code directory hash (hex), nil if it cannot be read
+    private static let buildID: String? = {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let unique = (info as NSDictionary?)?[kSecCodeInfoUnique] as? Data else { return nil }
+        return unique.map { String(format: "%02x", $0) }.joined()
+    }()
+
+    // The permission works for this build: remember it, so a later missing permission is the user's choice, not a stale entry
+    private static func rememberTrustedBuild() {
+        guard let buildID, UserDefaults.standard.string(forKey: buildKey) != buildID else { return }
+        UserDefaults.standard.set(buildID, forKey: buildKey)
+    }
+
+    // At launch: a build that already has the permission is remembered, before the user might switch it off
+    static func noteLaunch() {
+        if canPostKeys { rememberTrustedBuild() }
+    }
+
+    static func requestAccess() {
+        guard !canPostKeys else {
+            rememberTrustedBuild()
+            return
+        }
+        if let buildID, UserDefaults.standard.string(forKey: buildKey) != buildID, let bundleID = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.set(buildID, forKey: buildKey)
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", "Accessibility", bundleID]
+            reset.standardOutput = FileHandle.nullDevice
+            reset.standardError = FileHandle.nullDevice
+            do {
+                try reset.run()
+                reset.waitUntilExit()
+                BBLogMessage("Accessibility: no permission on a new build, cleared this app's old entry (tccutil exit \(reset.terminationStatus)) and asking again")
+            } catch {
+                BBLogMessage("Accessibility: no permission on a new build, could not clear this app's old entry (\(error.localizedDescription)); asking again")
+            }
+        } else {
+            BBLogMessage("Accessibility: no permission, asking for it")
+        }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    static func handle(_ operation: UInt8, soundPlaying: Bool, asKeys: Bool, volume: VolumeSync?) {
+        let key: Int32, command: UInt32
         switch Int(operation) {
-        case Int(AvrcpOperation.play.rawValue): command = 0
-        case Int(AvrcpOperation.pause.rawValue): command = 1
-        case Int(AvrcpOperation.stop.rawValue): command = 3
-        case Int(AvrcpOperation.forward.rawValue): command = 4
-        case Int(AvrcpOperation.backward.rawValue): command = 5
+        case Int(AvrcpOperation.play.rawValue): key = keyPlay; command = 0
+        case Int(AvrcpOperation.pause.rawValue): key = keyPlay; command = 1
+        case Int(AvrcpOperation.stop.rawValue): key = keyPlay; command = 3
+        case Int(AvrcpOperation.forward.rawValue): key = keyNext; command = 4
+        case Int(AvrcpOperation.backward.rawValue): key = keyPrevious; command = 5
         case Int(AvrcpOperation.volumeUp.rawValue): volume?.stepVolume(1); return
         case Int(AvrcpOperation.volumeDown.rawValue): volume?.stepVolume(-1); return
         default:
             BBLogMessage(String(format: "Headphone button 0x%02X not handled", operation))
             return
         }
+        if asKeys {
+            guard canPostKeys else {
+                let ask = !askedSinceTrusted
+                BBLogMessage(String(format: "Headphone button 0x%02X not sent: media keys are on but Blue Bloom has no Accessibility permission%@",
+                                    operation, ask ? " (asking for it)" : ""))
+                if ask {
+                    askedSinceTrusted = true
+                    requestAccess()
+                }
+                return
+            }
+            askedSinceTrusted = false
+            rememberTrustedBuild()
+            if key == keyPlay && (command == 0) == soundPlaying {
+                BBLogMessage(String(format: "Headphone button 0x%02X ignored: sound is %@", operation, soundPlaying ? "already playing" : "not playing"))
+                return
+            }
+            postMediaKey(key)
+            BBLogMessage(String(format: "Headphone button 0x%02X → media key %d posted", operation, key))
+            return
+        }
         let ok = send?(command, nil) ?? false
         BBLogMessage(String(format: "Headphone button 0x%02X → media command %u: %@", operation, command, ok ? "sent" : "send failed"))
+    }
+
+    private static func postMediaKey(_ key: Int32) {
+        for down in [true, false] {
+            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
+            let data1 = Int((key << 16) | ((down ? 0xA : 0xB) << 8))
+            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)
+            event?.cgEvent?.post(tap: .cghidEventTap)
+        }
     }
 }
 

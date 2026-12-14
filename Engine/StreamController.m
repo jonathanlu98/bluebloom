@@ -99,9 +99,9 @@
         typeof(self) strongSelf = weakSelf;
         if (strongSelf && strongSelf->_remoteVolumeHandler) strongSelf->_remoteVolumeHandler(volume);
     };
-    session.remoteOperationHandler = ^(uint8_t operation) {
+    session.remoteOperationHandler = ^(uint8_t operation, BOOL soundPlaying) {
         typeof(self) strongSelf = weakSelf;
-        if (strongSelf && strongSelf->_remoteOperationHandler) strongSelf->_remoteOperationHandler(operation);
+        if (strongSelf && strongSelf->_remoteOperationHandler) strongSelf->_remoteOperationHandler(operation, soundPlaying);
     };
     session.terminationHandler = ^(int exitCode) { [weakSelf session:generation endedWithCode:exitCode]; };
     _session = session;
