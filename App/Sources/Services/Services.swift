@@ -204,6 +204,12 @@ enum MediaKeys {
         let ok = send?(command, nil) ?? false
         BBLogMessage(String(format: "Headphone button 0x%02X → media command %u: %@", operation, command, ok ? "sent" : "send failed"))
     }
+
+    // Calls: resume the Now Playing app after a call (a MediaRemote play, not a toggle)
+    static func resumeAfterCall() {
+        let ok = send?(0, nil) ?? false
+        BBLogMessage("Call: asked the Now Playing app to play again: \(ok ? "sent" : "send failed")")
+    }
 }
 
 // MARK: - Login item
