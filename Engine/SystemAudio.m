@@ -421,6 +421,8 @@ static const uint64_t kLowPowerPollIntervalNs = 100 * NSEC_PER_MSEC;
     atomic_store(&_lastSoundTicks, mach_absolute_time());
     _pollQueue = dispatch_queue_create("aptx.device-poll", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     _pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _pollQueue);
+    // A new stream fetches at the streaming interval, whatever lowPower was left at before a stop
+    _lowPower = NO;
     [self applyPollInterval];
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(_pollTimer, ^{ [weakSelf poll]; });
@@ -548,6 +550,7 @@ static const uint64_t kLowPowerPollIntervalNs = 100 * NSEC_PER_MSEC;
         _pollTimer = nil;
         _running = NO;
     }
+    _lowPower = NO;
     if (_running) {
         AudioDeviceStop(_aggregateID, _procID);
         _running = NO;

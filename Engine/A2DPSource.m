@@ -1966,6 +1966,8 @@ static const double kQuietPollInterval = 0.02;
     [self reportStatus:LinkStatusStreaming];
     // Start from the newest sound: a backlog sent at once overfills the headphones before they play (see dropBacklog)
     if (_systemAudio) [_systemAudio dropBacklog];
+    // Back to the streaming fetch interval now, not at the next idle check (up to 200 ms later)
+    _systemAudio.lowPower = NO;
     [_streamer start];
     if (_systemAudio && !_idleTimer) {
         __weak typeof(self) weakSelf = self;
