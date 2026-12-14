@@ -54,9 +54,10 @@ static const double kStallSeconds = 3;
 // Reporting it to adaptive bitrate would make it wrongly drop a tier and also lock out the tier it just tried (2026-10-14 00:41:05)
 static const double kDepthWarmupSeconds = 1;
 // Live capture: queued capture up to one arrival chunk (PCMSource chunkFrames, at most kPCMSourceMaxChunkSeconds) plus this
-// much fetch jitter (the virtual device is fetched every 10 ms) is the normal arrival cadence, not a backlog
+// much jitter is the normal arrival cadence, not a backlog. Used for system audio capture and as the clock margin for file
+// playback lag; the virtual device uses kVirtualDeviceJitterSeconds
 static const double kCaptureJitterSeconds = 0.012;
-// The same with the virtual device, fetched every 20 ms (SystemAudio kPollIntervalNs)
+// The same with the virtual device: one fetch interval (20 ms, SystemAudio kPollIntervalNs) plus the fetch timer's 2 ms leeway
 static const double kVirtualDeviceJitterSeconds = 0.022;
 // Live capture send pacing (token bucket, in frames). Core Audio may hand over 50-85 ms of sound at once (IO buffers of
 // 2400/4096/4800 frames); encoding and writing it as fast as the socket takes it pours it into the headphones within a few
