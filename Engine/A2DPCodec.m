@@ -42,9 +42,11 @@ BOOL A2DPWiFiOn24GHz(void) {
     return on24;
 }
 
+// A pure atomic read: never queries CoreWLAN, so it is safe on the real-time media thread even before anything primed it
+// (CLI, tests, the first moments of a stream). A2DPSource calls A2DPWiFiOn24GHz() off the media thread when a stream starts
+// and every 5 s while streaming, which refreshes the cache; until then it reads as not on 2.4 GHz
 BOOL A2DPWiFiOn24GHzCached(void) {
-    int cached = atomic_load_explicit(&gWiFiOn24GHzCache, memory_order_relaxed);
-    return cached >= 0 ? cached == 1 : A2DPWiFiOn24GHz();
+    return atomic_load_explicit(&gWiFiOn24GHzCache, memory_order_relaxed) == 1;
 }
 
 NSString *A2DPWiFiSummary(void) {
@@ -374,6 +376,10 @@ static NSMutableArray<Class> *gCodecClasses;
 
 - (uint16_t)effectiveMTUForOutMTU:(uint16_t)outMTU prefer2DH5:(BOOL)prefer2DH5 {
     return prefer2DH5 && outMTU > kA2DP2DH5L2CAPMTU ? kA2DP2DH5L2CAPMTU : outMTU;
+}
+
+- (uint16_t)shortPacketMTUForOutMTU:(uint16_t)outMTU configuration:(CodecConfiguration *)configuration {
+    return outMTU;
 }
 
 - (id<A2DPEncoder>)encoderForConfiguration:(CodecConfiguration *)configuration outMTU:(uint16_t)outMTU options:(CodecOptions *)options error:(NSString **)error {

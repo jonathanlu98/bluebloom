@@ -251,5 +251,12 @@
   "Enjoying Blue Bloom?": "喜欢 Blue Bloom 吗？",
   "A star on GitHub helps others find it.": "在 GitHub 点个 Star，能让更多人发现它。",
   "No Thanks": "不了，谢谢",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom 仅在检查更新时连接 GitHub（可在“通用”设置中关闭）。不收集任何数据，日志只保留在这台 Mac 上。"
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom 仅在检查更新时连接 GitHub（可在“通用”设置中关闭）。不收集任何数据，日志只保留在这台 Mac 上。",
+  "A Bluetooth mouse or keyboard is competing with the headphones": "蓝牙鼠标或键盘正在与耳机争抢无线信道",
+  "Bluetooth LE mice and keyboards get the radio ahead of the headphones, and macOS doesn't give Blue Bloom's stream the priority it gives its own audio. Blue Bloom already sends shorter packets where the codec allows and raises the bitrate more slowly. If the sound still breaks up, switch to SBC, which Blue Bloom then sends in short packets that fit between the mouse's and keyboard's turns on the radio, plug in the USB receiver of a mouse or keyboard that has one to keep LDAC, or let macOS play to these headphones for now.": "蓝牙 LE 鼠标和键盘会优先占用无线电，而 macOS 不会像对待自己的音频那样给 Blue Bloom 的音频流提高优先级。Blue Bloom 已在编解码器允许时改发更短的数据包，并放慢码率回升。如果声音仍然断续，可改用 SBC，Blue Bloom 会把它切成能塞进鼠标和键盘无线电间隙的短包发送；鼠标或键盘若带 USB 接收器，插上它即可保留 LDAC；也可以暂时让 macOS 来播放这副耳机。",
+  "Close": "关闭",
+  "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": "在 5 GHz Wi-Fi 下同样有帮助：隔空投送和隔空播放的发现过程会不时切到 2.4 GHz。",
+  "Hide until Blue Bloom restarts": "隐藏，直到 Blue Bloom 重新启动",
+  "Use %@ (shorter packets)": "改用 %@（短包）",
+  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "让这副耳机改用 SBC：它的数据包足够短，能塞进蓝牙鼠标和键盘占用无线电的间隙，但码率低于 LDAC 或 aptX HD。"
 }

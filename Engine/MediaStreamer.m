@@ -7,6 +7,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/qos.h>
 #include <sys/socket.h>
 
@@ -21,9 +22,9 @@ static BOOL SendBufferEmpty(int fd) {
     return poll(&p, 1, 0) > 0 && (p.revents & POLLOUT);
 }
 
-// Sets the send buffer and low-water mark to one packet and reads both back. When the kernel refuses or adjusts either,
-// writable no longer means empty and packets can share an SDU: say so in the log, streaming goes on regardless
-static void ConfigureSendBuffer(int fd, int bufferSize, NSString *label) {
+// Sets the send buffer and low-water mark to one packet and reads both back (-1 when a read fails). When the kernel refuses or
+// adjusts either, writable no longer means empty and packets can share an SDU: say so in the log, streaming goes on regardless
+static void ConfigureSendBuffer(int fd, int bufferSize, NSString *label, int *sndbufReadBack, int *lowatReadBack) {
     int sndbufError = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufferSize, sizeof(bufferSize)) == 0 ? 0 : errno;
     int lowatError = setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &bufferSize, sizeof(bufferSize)) == 0 ? 0 : errno;
     int sndbuf = -1, lowat = -1;
@@ -39,7 +40,11 @@ static void ConfigureSendBuffer(int fd, int bufferSize, NSString *label) {
         BBLog(@"%@ media socket warning: SO_SNDLOWAT requested %d bytes, set errno %d, read back %d (errno %d); writable may "
               @"no longer mean the send buffer is empty", label, bufferSize, lowatError, lowat, lowatReadError);
     }
+    *sndbufReadBack = sndbufReadError ? -1 : sndbuf;
+    *lowatReadBack = lowatReadError ? -1 : lowat;
 }
+// Write block buckets (MediaStreamerBlockStats)
+static const double kBlockBucketSeconds[] = { 0.05, 0.1, 0.2 };
 // Partial writes logged at most this often
 static const double kPartialWriteLogSeconds = 2;
 // Test tone, file: send about 2 encode calls' worth ahead to fill the headphones' buffer; when more than 300ms behind, drop PCM before encoding to catch up with the clock
@@ -170,9 +175,15 @@ static void *MediaThreadMain(void *context) {
     uint64_t _packets;
     uint64_t _bytes;
     uint64_t _droppedFrames;
-    uint64_t _blockedWrites;
+    // Written on the media thread, read by blockStats from any thread: atomics, no lock
+    _Atomic uint64_t _blockedWrites;
     uint64_t _failedWrites;
-    uint64_t _partialWrites;        // sends the kernel took only part of; the rest stays queued as _pending[0]
+    _Atomic uint64_t _partialWrites;  // sends the kernel took only part of; the rest stays queued as _pending[0]
+    _Atomic uint64_t _blockBuckets[3];  // blocks of at least kBlockBucketSeconds[i]
+    _Atomic double _longestBlockMs;
+    _Atomic uint64_t _openBlockTicks;  // mach time a block still going on began (0 none; only blocks counted in the buckets)
+    _Atomic uint32_t _blockSeq;        // odd while endBlock: moves a block from _openBlockTicks into the buckets (blockStats)
+    int _sendBufferReadBack, _sendLowWaterReadBack;  // set in init, before the media thread exists
     double _lastPartialLogTime;
     uint64_t _emptyCalls;
     double _encodeSeconds;
@@ -231,7 +242,7 @@ static void *MediaThreadMain(void *context) {
         pthread_mutex_init(&_lifecycleLock, NULL);
         pthread_cond_init(&_cond, NULL);
         int bufferSize = (int)socket.outMTU * kMediaSendBufferPackets;
-        ConfigureSendBuffer(socket.fd, bufferSize, _label);
+        ConfigureSendBuffer(socket.fd, bufferSize, _label, &_sendBufferReadBack, &_sendLowWaterReadBack);
         BBLog(@"%@ streaming: %.0f Hz, %zu samples per encode (%.2f ms), media channel MTU %u, send buffer %d bytes", _label, rate, encoder.framesPerCall,
             encoder.framesPerCall * 1000.0 / rate, socket.outMTU, bufferSize);
     }
@@ -252,6 +263,82 @@ static void *MediaThreadMain(void *context) {
 
 - (double)recentKbps {
     return _recentKbps;
+}
+
+// The buckets, the longest block and the block going on are read as one snapshot (a sequence lock on _blockSeq; the media
+// thread never waits, a reader only retries when it lands inside endBlock:). Otherwise a block ending between the reads
+// could be counted twice (still open and already in its bucket) or not at all, and blocksOver100ms would go up and back down
+- (MediaStreamerBlockStats)blockStats {
+    MediaStreamerBlockStats stats = {
+        .blockedWrites = atomic_load_explicit(&_blockedWrites, memory_order_relaxed),
+        .partialWrites = atomic_load_explicit(&_partialWrites, memory_order_relaxed),
+        .sendBufferBytes = _sendBufferReadBack,
+        .sendLowWaterBytes = _sendLowWaterReadBack,
+    };
+    uint64_t openSince = 0, now = 0;
+    uint32_t seq;
+    do {
+        seq = atomic_load_explicit(&_blockSeq, memory_order_acquire);
+        if (seq & 1) continue;
+        openSince = atomic_load_explicit(&_openBlockTicks, memory_order_relaxed);
+        stats.blocksOver50ms = atomic_load_explicit(&_blockBuckets[0], memory_order_relaxed);
+        stats.blocksOver100ms = atomic_load_explicit(&_blockBuckets[1], memory_order_relaxed);
+        stats.blocksOver200ms = atomic_load_explicit(&_blockBuckets[2], memory_order_relaxed);
+        stats.maxBlockMs = atomic_load_explicit(&_longestBlockMs, memory_order_relaxed);
+        now = mach_absolute_time();
+        atomic_thread_fence(memory_order_acquire);
+    } while ((seq & 1) || atomic_load_explicit(&_blockSeq, memory_order_relaxed) != seq);
+    // A block still going on counts as if it ended now, as in the periodic stats line
+    if (openSince && now > openSince) {
+        double gap = BBTicksToSeconds(now - openSince);
+        uint64_t *buckets[] = { &stats.blocksOver50ms, &stats.blocksOver100ms, &stats.blocksOver200ms };
+        for (size_t i = 0; i < sizeof kBlockBucketSeconds / sizeof kBlockBucketSeconds[0]; i++) {
+            if (gap >= kBlockBucketSeconds[i]) (*buckets[i])++;
+        }
+        stats.maxBlockMs = MAX(stats.maxBlockMs, gap * 1000);
+    }
+    return stats;
+}
+
+// Media thread (or with the thread stopped): a write was refused because the send buffer is still full
+- (void)noteBlocked:(double)elapsed {
+    _blockedWrites++;
+    if (_blockStartTime < 0) {
+        _blockStartTime = elapsed;
+        if (elapsed >= _depthWarmupUntil) {
+            atomic_store_explicit(&_openBlockTicks, _startTicks + BBSecondsToTicks(elapsed), memory_order_relaxed);
+        }
+    } else {
+        _maxBlockSeconds = MAX(_maxBlockSeconds, elapsed - _blockStartTime);
+    }
+}
+
+// The block going on ended (a write went through, or the stream paused) at elapsed. A counted block (open in _openBlockTicks)
+// moves into the buckets inside the _blockSeq write section, measured on the clock read there rather than at the pump's
+// start: never shorter than what blockStats saw while it was open, so the counts it returns only go up
+- (void)endBlock:(double)elapsed {
+    if (_blockStartTime < 0) return;
+    double gap = elapsed - _blockStartTime;
+    _maxBlockSeconds = MAX(_maxBlockSeconds, gap);
+    uint64_t openSince = atomic_load_explicit(&_openBlockTicks, memory_order_relaxed);
+    if (openSince) {
+        atomic_fetch_add_explicit(&_blockSeq, 1, memory_order_relaxed);  // odd: readers retry
+        atomic_thread_fence(memory_order_release);
+        uint64_t now = mach_absolute_time();
+        [self recordBlock:MAX(gap, now > openSince ? BBTicksToSeconds(now - openSince) : 0)];
+        atomic_store_explicit(&_openBlockTicks, 0, memory_order_relaxed);
+        atomic_fetch_add_explicit(&_blockSeq, 1, memory_order_release);  // even: a consistent snapshot again
+    }
+    _blockStartTime = -1;
+}
+
+// Media thread: a block that began after the warm-up ended, gap seconds long
+- (void)recordBlock:(double)gap {
+    for (size_t i = 0; i < sizeof kBlockBucketSeconds / sizeof kBlockBucketSeconds[0]; i++) {
+        if (gap >= kBlockBucketSeconds[i]) atomic_fetch_add_explicit(&_blockBuckets[i], 1, memory_order_relaxed);
+    }
+    double ms = gap * 1000;
+    if (ms > atomic_load_explicit(&_longestBlockMs, memory_order_relaxed)) atomic_store_explicit(&_longestBlockMs, ms, memory_order_relaxed);
 }
 
 - (id<A2DPEncoder>)encoder {
@@ -326,6 +413,7 @@ static void *MediaThreadMain(void *context) {
     _lastStatsBytes = _bytes;
     _lastStatsBlocked = _blockedWrites;
     _blockStartTime = -1;
+    atomic_store_explicit(&_openBlockTicks, 0, memory_order_relaxed);
     _maxBlockSeconds = 0;
     _lastBlockLogTime = -10;
     _kbpsTime = _lastStatsTime;
@@ -393,6 +481,10 @@ static void *MediaThreadMain(void *context) {
     if (!_threadStarted) return;
     pthread_join(_thread, NULL);
     _threadStarted = NO;
+    // A block going on when the stream paused ends here, so the buckets and the totals count it
+    pthread_mutex_lock(&_lock);
+    if (_blockStartTime >= 0) [self endBlock:BBTicksToSeconds(mach_absolute_time() - _startTicks)];
+    pthread_mutex_unlock(&_lock);
 }
 
 - (void)runMediaThread {
@@ -510,7 +602,16 @@ static void *MediaThreadMain(void *context) {
 
 - (BOOL)applyOutMTU:(uint16_t)outMTU {
     pthread_mutex_lock(&_lock);
+    size_t before = _encoder.framesPerCall;
     BOOL applied = [_encoder respondsToSelector:@selector(applyOutMTU:)] && [_encoder applyOutMTU:outMTU];
+    // Packets of a different length (SBC reopens with fewer frames per packet): size the PCM buffer and the pacing for them, as
+    // replaceEncoderWith: does
+    if (applied && _encoder.framesPerCall != before) {
+        _pcm = [NSMutableData dataWithLength:_encoder.framesPerCall * kPCMBytesPerSample];
+        _framesSincePacket = 0;
+        _framesPerPacket = 0;
+        [self resetPacing];
+    }
     pthread_mutex_unlock(&_lock);
     return applied;
 }
@@ -618,9 +719,7 @@ static void *MediaThreadMain(void *context) {
         }
         NSData *packet = _pending.firstObject;
         if (!SendBufferEmpty(_socket.fd)) {
-            _blockedWrites++;
-            if (_blockStartTime < 0) _blockStartTime = elapsed;
-            else _maxBlockSeconds = MAX(_maxBlockSeconds, elapsed - _blockStartTime);
+            [self noteBlocked:elapsed];
             [self checkStall:elapsed];
             break;
         }
@@ -637,16 +736,14 @@ static void *MediaThreadMain(void *context) {
             if (elapsed - _lastPartialLogTime >= kPartialWriteLogSeconds) {
                 _lastPartialLogTime = elapsed;
                 BBLog(@"%@ media packet partially written: %zd of %lu bytes, rest queued (partial writes %llu)", _label, sent,
-                    (unsigned long)packet.length, _partialWrites);
+                    (unsigned long)packet.length, (uint64_t)_partialWrites);
             }
             break;
         }
         if (sent != (ssize_t)packet.length) {
             // Send buffer full: keep this packet for the next write; the encoder state has already advanced, so it must not be dropped
             if (sent < 0 && (sendError == EAGAIN || sendError == EWOULDBLOCK || sendError == EINTR)) {
-                _blockedWrites++;
-                if (_blockStartTime < 0) _blockStartTime = elapsed;
-                else _maxBlockSeconds = MAX(_maxBlockSeconds, elapsed - _blockStartTime);
+                [self noteBlocked:elapsed];
             } else if (++_failedWrites <= 3) {
                 BBLog(@"Media packet write failed: returned %zd, errno %d", sent, sent < 0 ? sendError : 0);
             }
@@ -655,8 +752,7 @@ static void *MediaThreadMain(void *context) {
         }
         if (_blockStartTime >= 0) {
             double gap = elapsed - _blockStartTime;
-            _maxBlockSeconds = MAX(_maxBlockSeconds, gap);
-            _blockStartTime = -1;
+            [self endBlock:elapsed];
             // A write gap >= 100 ms after warmup can starve a ~200 ms headphone jitter buffer even when capture does not drop
             // frames; query Wi-Fi state off the real-time media thread
             if (gap >= 0.1 && elapsed >= _depthWarmupUntil && elapsed - _lastBlockLogTime >= 2.0) {
@@ -773,27 +869,38 @@ static void *MediaThreadMain(void *context) {
                        averageRate ? [NSString stringWithFormat:@" (cumulative average %.1f Hz)", averageRate] : @"", capture.droppedFrames, capture.silentReads];
         _lastCapturedFrames = capture.capturedFrames;
     }
-    uint64_t deltaBlocked = _blockedWrites - _lastStatsBlocked;
+    uint64_t blockedWrites = _blockedWrites;
+    uint64_t deltaBlocked = blockedWrites - _lastStatsBlocked;
     double maxBlockMs = (_blockStartTime >= 0 ? MAX(_maxBlockSeconds, elapsed - _blockStartTime) : _maxBlockSeconds) * 1000;
     NSString *blockInfo = deltaBlocked > 0
-        ? [NSString stringWithFormat:@"%llu (+%llu, max %.0f ms)", _blockedWrites, deltaBlocked, maxBlockMs]
-        : [NSString stringWithFormat:@"%llu (+0)", _blockedWrites];
-    BBLog(@"%@ streamed %.0f s: %.1f s of audio, %llu packets, recent bitrate %.1f kbps (encoder target %.0f), encode avg %.2f ms, max %.2f ms, no packet out %llu times, buffer full %@, dropped %llu samples, write failures %llu%@",
+        ? [NSString stringWithFormat:@"%llu (+%llu, max %.0f ms)", blockedWrites, deltaBlocked, maxBlockMs]
+        : [NSString stringWithFormat:@"%llu (+0)", blockedWrites];
+    BBLog(@"%@ streamed %.0f s: %.1f s of audio, %llu packets, recent bitrate %.1f kbps (encoder target %.0f), encode avg %.2f ms, max %.2f ms, no packet out %llu times, buffer full %@, dropped %llu samples, write failures %llu, partial writes %llu%@, %@",
         _label, elapsed, _framesConsumed / _rate, _packets, kbps, _encoder.bitrateKbps, _encodeCount ? _encodeSeconds / _encodeCount * 1000 : 0,
-        _encodeMax * 1000, _emptyCalls, blockInfo, _droppedFrames, _failedWrites, captureInfo);
+        _encodeMax * 1000, _emptyCalls, blockInfo, _droppedFrames, _failedWrites, (uint64_t)_partialWrites, captureInfo, [self blockSummary]);
     _lastStatsTime = elapsed;
     _lastStatsBytes = _bytes;
-    _lastStatsBlocked = _blockedWrites;
+    _lastStatsBlocked = blockedWrites;
     _encodeMax = 0;
     _maxBlockSeconds = 0;
+}
+
+// Write blocks so far (a block still going on included), for the periodic stats and the totals; both lines give the partial
+// writes themselves
+- (NSString *)blockSummary {
+    MediaStreamerBlockStats stats = self.blockStats;
+    return [NSString stringWithFormat:@"write blocks >=50/100/200 ms: %llu/%llu/%llu (longest %.0f ms), SO_SNDBUF %d, SO_SNDLOWAT %d",
+            stats.blocksOver50ms, stats.blocksOver100ms, stats.blocksOver200ms, stats.maxBlockMs, stats.sendBufferBytes,
+            stats.sendLowWaterBytes];
 }
 
 - (void)logTotals {
     pthread_mutex_lock(&_lock);
     if (_packets) {
-        BBLog(@"%@ streaming totals: %llu packets, %.1f KB, %.1f s of audio, encode avg %.2f ms, buffer full %llu times, dropped %llu samples, write failures %llu, partial writes %llu", _label,
+        BBLog(@"%@ streaming totals: %llu packets, %.1f KB, %.1f s of audio, encode avg %.2f ms, buffer full %llu times, dropped %llu samples, write failures %llu, partial writes %llu; %@", _label,
             _packets, _bytes / 1024.0, _framesConsumed / _rate,
-            _encodeCount ? _encodeSeconds / _encodeCount * 1000 : 0, _blockedWrites, _droppedFrames, _failedWrites, _partialWrites);
+            _encodeCount ? _encodeSeconds / _encodeCount * 1000 : 0, (uint64_t)_blockedWrites, _droppedFrames, _failedWrites, (uint64_t)_partialWrites,
+            [self blockSummary]);
     }
     pthread_mutex_unlock(&_lock);
 }

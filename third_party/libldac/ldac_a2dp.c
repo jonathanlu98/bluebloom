@@ -29,6 +29,20 @@ static const double kProbeFailSeconds = 3;
 static const double kProbeHoldSeconds = 30;
 static const double kBackoffInitial = 30;
 static const double kBackoffMax = 300;
+// Slow recovery (ldac_a2dp_set_slow_recovery), the same values as BitrateAdapter's slow recovery for SBC and AAC
+// (Engine/BitrateAdapter.m). A step-up waits until the queue has stayed empty this long since the last tier change, on top of
+// libldac's own 2-6 s wait
+static const double kSlowRaiseSeconds = 15;
+// A drop this long after a step-up still counts as the step-up failing. Bluetooth LE mouse and keyboard traffic comes and
+// goes with the user's hands (GitHub issue #18): a step-up made while the mouse rests holds for the few seconds until it
+// moves again, longer than kProbeFailSeconds, so the tier was never blocked and the bitrate bounced on every movement
+static const double kSlowProbeFailSeconds = 12;
+static const double kSlowProbeHoldSeconds = 60;
+static const double kSlowBackoffInitial = 120;
+static const double kSlowBackoffMax = 600;
+// Slow recovery: dropping out of the same tier twice within this long blocks that tier as a failed step-up does, however long
+// it held in between (an intermittent load that outlasts even kSlowProbeFailSeconds)
+static const double kSlowRepeatDropSeconds = 60;
 // Lowest tier ABR can reach (MQ, see rank_of)
 static const int kLowestRank = 4;
 
@@ -57,6 +71,10 @@ struct ldac_a2dp {
     double brace_pending;      // ldac_a2dp_brace: seconds requested, taken at the next ABR tick
     int brace_rank;            // highest tier allowed until brace_until (-1 none)
     double brace_until;
+    bool slow;                 // slow recovery (ldac_a2dp_set_slow_recovery)
+    double calm_since;         // ABR clock when the queue was last non-empty or the tier last changed
+    int last_drop_from;        // tier the most recent drop left (-1 none), and when
+    double last_drop_time;
     uint8_t mono[LDACBT_ENC_LSU * 3];
     uint8_t stream[LDACBT_MAX_NBYTES];
 };
@@ -148,6 +166,7 @@ ldac_a2dp *ldac_a2dp_open(int sample_rate, int channel_mode, int quality, size_t
         codec->brace_rank = -1;
         codec->backoff = kBackoffInitial;
         codec->failed_rank = -1;
+        codec->last_drop_from = -1;
         codec->last_rank = rank_of(eqmid);
         codec->probe_rank = codec->last_rank;  // opening the stream also counts as an attempt
         codec->probe_start = 0;
@@ -202,12 +221,58 @@ void ldac_a2dp_brace(ldac_a2dp *codec, double seconds) {
     if (codec->abr && seconds > 0) codec->brace_pending = seconds;
 }
 
+void ldac_a2dp_set_slow_recovery(ldac_a2dp *codec, int enabled) {
+    if (!codec->abr) return;
+    bool slow = enabled != 0;
+    if (slow == codec->slow) return;
+    codec->slow = slow;
+    // The next failure starts from this mode's initial block time unless a backoff is already running
+    if (codec->failed_rank < 0) codec->backoff = slow ? kSlowBackoffInitial : kBackoffInitial;
+    // Back to the normal rules: a backoff or block from slow recovery (up to 600 s) is cut to the normal maximum
+    if (!slow) {
+        if (codec->backoff > kBackoffMax) codec->backoff = kBackoffMax;
+        if (codec->ceiling >= 0 && codec->ceiling_until - codec->clock > kBackoffMax) codec->ceiling_until = codec->clock + kBackoffMax;
+    }
+}
+
+int ldac_a2dp_slow_recovery(const ldac_a2dp *codec) {
+    return codec->abr && codec->slow ? 1 : 0;
+}
+
+static double probe_fail_seconds(const ldac_a2dp *codec) { return codec->slow ? kSlowProbeFailSeconds : kProbeFailSeconds; }
+static double probe_hold_seconds(const ldac_a2dp *codec) { return codec->slow ? kSlowProbeHoldSeconds : kProbeHoldSeconds; }
+static double backoff_initial(const ldac_a2dp *codec) { return codec->slow ? kSlowBackoffInitial : kBackoffInitial; }
+static double backoff_max(const ldac_a2dp *codec) { return codec->slow ? kSlowBackoffMax : kBackoffMax; }
+
+// Bitrate (kbps) of a tier ordered by rank: working back from the current tier is awkward, so compute it directly from the
+// frame length table (see ldac_a2dp_bitrate_kbps)
+static int rank_kbps(const ldac_a2dp *codec, int rank) {
+    static const int kRankToEqmid[] = { LDACBT_EQMID_HQ, LDACBT_EQMID_SQ, LDACBT_EQMID_Q0, LDACBT_EQMID_Q1, LDACBT_EQMID_MQ };
+    static const int kFrameBytesPerChannel[] = { 165, 110, 55, 82, 66 };  // indexed by EQMID, same as ldac_a2dp_bitrate_kbps
+    int channels = codec->channel_mode == kLdacChannelMono ? 1 : 2;
+    return channels * kFrameBytesPerChannel[kRankToEqmid[rank]] * codec->sample_rate / (int)codec->frame_samples / (1000 / 8);
+}
+
+// A step-up to this tier failed: block it (and every tier above it) for the current backoff, then double the backoff
+static void block_failed_tier(ldac_a2dp *codec, int failed, double now) {
+    if (codec->failed_rank < 0) codec->backoff = backoff_initial(codec);
+    codec->failed_rank = failed;
+    codec->ceiling = failed + 1;
+    codec->ceiling_until = now + codec->backoff;
+    codec->blocked_kbps = rank_kbps(codec, failed);
+    codec->blocked_seconds = codec->backoff;
+    double doubled = codec->backoff * 2;
+    codec->backoff = doubled > backoff_max(codec) ? backoff_max(codec) : doubled;
+}
+
 // After each ldac_ABR_Proc: while blocked, do not allow stepping above the ceiling; if a step-up drops back soon, block that
-// tier; once stable, reset the backoff
+// tier; once stable, reset the backoff. With slow recovery also: no step-up before the queue stayed empty kSlowRaiseSeconds,
+// and dropping out of the same tier twice within kSlowRepeatDropSeconds blocks it
 static void guard_after_abr(ldac_a2dp *codec) {
     int rank = current_rank(codec);
     if (rank < 0) return;
     double now = codec->clock;
+    if (codec->queue_depth > 0) codec->calm_since = now;
     bool blocking = codec->ceiling >= 0 && now < codec->ceiling_until;
     if (!blocking) codec->ceiling = -1;
     bool bracing = codec->brace_rank >= 0 && now < codec->brace_until;
@@ -215,35 +280,31 @@ static void guard_after_abr(ldac_a2dp *codec) {
     if (rank < codec->last_rank) {
         int limit = blocking ? codec->ceiling : -1;
         if (bracing && codec->brace_rank > limit) limit = codec->brace_rank;
+        if (codec->slow && now - codec->calm_since < kSlowRaiseSeconds && codec->last_rank > limit) limit = codec->last_rank;
         if (limit >= 0 && rank < limit) {
             rank = clamp_to(codec, limit);
         } else {
             codec->probe_rank = rank;
             codec->probe_start = now;
+            codec->calm_since = now;
         }
     } else if (rank > codec->last_rank) {
-        if (codec->probe_rank >= 0 && rank > codec->probe_rank && now - codec->probe_start < kProbeFailSeconds) {
-            int probed = codec->probe_rank;
-            codec->failed_rank = probed;
-            codec->ceiling = probed + 1;
-            codec->ceiling_until = now + codec->backoff;
-            // Bitrate of the blocked tier: working back from the current tier is awkward, so compute it directly from the
-            // frame length table (see ldac_a2dp_bitrate_kbps)
-            static const int kRankToEqmid[] = { LDACBT_EQMID_HQ, LDACBT_EQMID_SQ, LDACBT_EQMID_Q0, LDACBT_EQMID_Q1, LDACBT_EQMID_MQ };
-            static const int kFrameBytesPerChannel[] = { 165, 110, 55, 82, 66 };  // indexed by EQMID, same as ldac_a2dp_bitrate_kbps
-            int channels = codec->channel_mode == kLdacChannelMono ? 1 : 2;
-            codec->blocked_kbps = channels * kFrameBytesPerChannel[kRankToEqmid[probed]] * codec->sample_rate /
-                                  (int)codec->frame_samples / (1000 / 8);
-            codec->blocked_seconds = codec->backoff;
-            codec->backoff = codec->backoff * 2 > kBackoffMax ? kBackoffMax : codec->backoff * 2;
+        int from = codec->last_rank;
+        if (codec->probe_rank >= 0 && rank > codec->probe_rank && now - codec->probe_start < probe_fail_seconds(codec)) {
+            block_failed_tier(codec, codec->probe_rank, now);
+        } else if (codec->slow && from == codec->last_drop_from && now - codec->last_drop_time < kSlowRepeatDropSeconds) {
+            block_failed_tier(codec, from, now);
         }
+        codec->last_drop_from = from;
+        codec->last_drop_time = now;
+        codec->calm_since = now;
         codec->probe_rank = -1;
     }
-    if (codec->probe_rank >= 0 && now - codec->probe_start >= kProbeHoldSeconds) {
+    if (codec->probe_rank >= 0 && now - codec->probe_start >= probe_hold_seconds(codec)) {
         // Observed (2026-10-13 20:09:29–20:10:27): after the attempt at 660 failed it fell to 396, then came back to 492 and
         // held for 30 s; that does not show 660 can hold, so do not reset
         if (codec->failed_rank < 0 || codec->probe_rank <= codec->failed_rank) {
-            codec->backoff = kBackoffInitial;
+            codec->backoff = backoff_initial(codec);
             codec->failed_rank = -1;
         }
         codec->probe_rank = -1;
@@ -261,11 +322,13 @@ void ldac_a2dp_get_abr_guard(const ldac_a2dp *codec, ldac_abr_guard *guard) {
 
 void ldac_a2dp_set_abr_guard(ldac_a2dp *codec, const ldac_abr_guard *guard) {
     if (!codec->abr) return;
-    codec->backoff = guard->backoff > 0 ? guard->backoff : kBackoffInitial;
+    // A guard saved under slow recovery (up to 600 s) is cut to this mode's maximum
+    double max = backoff_max(codec);
+    codec->backoff = guard->backoff > 0 ? (guard->backoff > max ? max : guard->backoff) : backoff_initial(codec);
     codec->failed_rank = guard->backoff > 0 ? guard->failed_rank : -1;
     if (guard->ceiling < 0 || guard->remaining <= 0) return;
     codec->ceiling = guard->ceiling;
-    codec->ceiling_until = codec->clock + guard->remaining;
+    codec->ceiling_until = codec->clock + (guard->remaining > max ? max : guard->remaining);
     // Start below the blocked tier; the start no longer counts as an attempt
     codec->last_rank = clamp_to(codec, codec->ceiling);
     codec->probe_rank = -1;

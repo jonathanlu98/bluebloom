@@ -14,6 +14,7 @@ objc_library(
         "-framework", "CoreAudio",
         "-framework", "AudioToolbox",
         "-framework", "CoreWLAN",
+        "-framework", "IOKit",
     ],
     visibility = ["//visibility:public"],
     deps = [

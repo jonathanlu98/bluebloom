@@ -142,6 +142,17 @@ static uint8_t AptxFrequencyBit(double rate) {
     return [[CodecConfiguration alloc] initWithCodec:self.identifier element:config sampleRate:rate bitsPerSample:bits nominalKbps:kbps summary:summary parameters:nil];
 }
 
+// 2-DH3 cap with a Bluetooth LE pointer on the radio: aptX fills 363 B with 90 frames (360 samples, 7.5-8.2 ms); aptX HD
+// would carry only 58 frames (232 samples) after its RTP header, more packets a second than LDAC at its highest tier, so it
+// stays uncapped
+- (uint16_t)shortPacketMTUForOutMTU:(uint16_t)outMTU configuration:(CodecConfiguration *)configuration {
+    if (outMTU <= kA2DP2DH3L2CAPMTU) return outMTU;
+    size_t offset = self.hd ? kRTPHeaderBytes : 0;
+    size_t frameBytes = self.hd ? kAptxHDFrameBytes : kAptxFrameBytes;
+    size_t samples = (kA2DP2DH3L2CAPMTU - offset) / frameBytes * kSamplesPerAptxFrame;
+    return samples >= kA2DPShortPacketMinSamples ? kA2DP2DH3L2CAPMTU : outMTU;
+}
+
 - (id<A2DPEncoder>)encoderForConfiguration:(CodecConfiguration *)configuration outMTU:(uint16_t)outMTU options:(CodecOptions *)options error:(NSString **)error {
     AptxEncoder *encoder = [[AptxEncoder alloc] initWithHD:self.hd rate:configuration.sampleRate outMTU:outMTU];
     if (encoder.framesPerCall == 0) {

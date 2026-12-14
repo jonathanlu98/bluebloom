@@ -866,6 +866,52 @@
         }
       }
     },
+    "A Bluetooth mouse or keyboard is competing with the headphones": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Bluetooth-Maus oder -Tastatur konkurriert mit dem Kopfhörer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un ratón o teclado Bluetooth compite con los auriculares"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Une souris ou un clavier Bluetooth entre en concurrence avec le casque"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth マウスまたはキーボードがヘッドフォンと電波を取り合っています"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth 마우스나 키보드가 헤드폰과 무선 대역을 다투고 있습니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蓝牙鼠标或键盘正在与耳机争抢无线信道"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "藍牙滑鼠或鍵盤正在與耳機爭搶無線頻道"
+          }
+        }
+      }
+    },
     "A fixed bitrate has no room to step down when macOS uses the same radio, for example when it scans for nearby devices after you come back to the Mac, or when the Sound menu or Control Center opens. Adaptive lowers the bitrate while that happens and raises it again afterwards.": {
       "localizations": {
         "de": {
@@ -2753,6 +2799,52 @@
         }
       }
     },
+    "Bluetooth LE mice and keyboards get the radio ahead of the headphones, and macOS doesn't give Blue Bloom's stream the priority it gives its own audio. Blue Bloom already sends shorter packets where the codec allows and raises the bitrate more slowly. If the sound still breaks up, switch to SBC, which Blue Bloom then sends in short packets that fit between the mouse's and keyboard's turns on the radio, plug in the USB receiver of a mouse or keyboard that has one to keep LDAC, or let macOS play to these headphones for now.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth-LE-Mäuse und -Tastaturen bekommen den Funk vor dem Kopfhörer, und macOS gibt dem Stream von Blue Bloom nicht den Vorrang, den es seinem eigenen Audio gibt. Blue Bloom sendet bereits kürzere Pakete, wo der Codec es erlaubt, und erhöht die Bitrate langsamer. Wenn der Ton weiter aussetzt, wechsle zu SBC, das Blue Bloom dann in kurzen Paketen sendet, die zwischen die Funkzeiten von Maus und Tastatur passen, stecke bei Maus oder Tastatur den USB-Empfänger ein, falls vorhanden, um LDAC zu behalten, oder lass vorerst macOS auf diesem Kopfhörer abspielen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los ratones y teclados Bluetooth LE usan la radio antes que los auriculares, y macOS no da a la transmisión de Blue Bloom la prioridad que da a su propio audio. Blue Bloom ya envía paquetes más cortos cuando el códec lo permite y sube la tasa de bits más despacio. Si el sonido sigue cortándose, cambia a SBC, que Blue Bloom envía entonces en paquetes cortos que caben entre los turnos de radio del ratón y el teclado, conecta el receptor USB del ratón o teclado si tiene uno para mantener LDAC, o deja que macOS reproduzca en estos auriculares por ahora."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les souris et claviers Bluetooth LE passent avant le casque sur la radio, et macOS ne donne pas au flux de Blue Bloom la priorité qu’il donne à son propre audio. Blue Bloom envoie déjà des paquets plus courts quand le codec le permet et remonte le débit plus lentement. Si le son coupe encore, passez au SBC, que Blue Bloom envoie alors en paquets courts qui tiennent entre les tours de radio de la souris et du clavier, branchez le récepteur USB de la souris ou du clavier s’il en a un pour garder le LDAC, ou laissez macOS lire sur ce casque pour le moment."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth LE のマウスやキーボードはヘッドフォンより優先して電波を使い、macOS は自身のオーディオのような優先度を Blue Bloom のストリームには与えません。Blue Bloom はコーデックが許す範囲で短いパケットを送り、ビットレートをゆっくり戻すようにしています。それでも音が途切れる場合は、SBC に切り替えると Blue Bloom がマウスやキーボードの電波の合間に収まる短いパケットで送ります。USB レシーバー付きのマウスやキーボードならレシーバーを挿して LDAC を維持するか、しばらく macOS にこのヘッドフォンで再生させてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth LE 마우스와 키보드는 헤드폰보다 먼저 무선을 사용하며, macOS는 자체 오디오에 주는 우선순위를 Blue Bloom의 스트림에는 주지 않습니다. Blue Bloom은 코덱이 허용하면 더 짧은 패킷을 보내고 비트레이트를 더 천천히 올립니다. 그래도 소리가 끊기면 SBC로 바꾸세요. Blue Bloom이 마우스와 키보드의 무선 사용 틈에 맞는 짧은 패킷으로 보냅니다. USB 수신기가 있는 마우스나 키보드라면 수신기를 연결해 LDAC를 유지하거나, 잠시 macOS가 이 헤드폰으로 재생하게 하세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蓝牙 LE 鼠标和键盘会优先占用无线电，而 macOS 不会像对待自己的音频那样给 Blue Bloom 的音频流提高优先级。Blue Bloom 已在编解码器允许时改发更短的数据包，并放慢码率回升。如果声音仍然断续，可改用 SBC，Blue Bloom 会把它切成能塞进鼠标和键盘无线电间隙的短包发送；鼠标或键盘若带 USB 接收器，插上它即可保留 LDAC；也可以暂时让 macOS 来播放这副耳机。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "藍牙 LE 滑鼠和鍵盤會優先占用無線電，而 macOS 不會像對待自己的音訊那樣給 Blue Bloom 的音訊串流提高優先權。Blue Bloom 已在編解碼器允許時改送更短的封包，並放慢位元率回升。如果聲音仍然斷續，可改用 SBC，Blue Bloom 會把它切成能塞進滑鼠和鍵盤無線電間隙的短封包傳送；滑鼠或鍵盤若有 USB 接收器，插上它即可保留 LDAC；也可以暫時讓 macOS 來播放這副耳機。"
+          }
+        }
+      }
+    },
     "Bluetooth Settings…": {
       "localizations": {
         "de": {
@@ -3348,6 +3440,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "按一下下方的裝置，或加入新耳機。"
+          }
+        }
+      }
+    },
+    "Close": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schließen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fermer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閉じる"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "닫기"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉"
           }
         }
       }
@@ -5372,6 +5510,98 @@
           "stringUnit": {
             "state": "translated",
             "value": "耳機"
+          }
+        }
+      }
+    },
+    "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hilft auch bei 5-GHz-WLAN: Die Suche von AirDrop und AirPlay wechselt ab und zu auf 2,4 GHz."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "También ayuda con Wi-Fi de 5 GHz: la detección de AirDrop y AirPlay salta a 2,4 GHz de vez en cuando."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utile aussi en Wi-Fi 5 GHz : la découverte AirDrop et AirPlay passe de temps en temps sur 2,4 GHz."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 GHz の Wi-Fi でも効果があります：AirDrop と AirPlay の検出はときどき 2.4 GHz に切り替わります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 GHz Wi-Fi에서도 도움이 됩니다: AirDrop 및 AirPlay 탐색이 가끔 2.4 GHz로 전환됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 5 GHz Wi-Fi 下同样有帮助：隔空投送和隔空播放的发现过程会不时切到 2.4 GHz。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 5 GHz Wi-Fi 下同樣有幫助：AirDrop 與 AirPlay 的探索過程會不時切到 2.4 GHz。"
+          }
+        }
+      }
+    },
+    "Hide until Blue Bloom restarts": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bis zum Neustart von Blue Bloom ausblenden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ocultar hasta que Blue Bloom se reinicie"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masquer jusqu’au redémarrage de Blue Bloom"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blue Bloom を再起動するまで隠す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blue Bloom을 다시 시작할 때까지 숨기기"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏，直到 Blue Bloom 重新启动"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隱藏，直到 Blue Bloom 重新啟動"
           }
         }
       }
@@ -9477,6 +9707,52 @@
         }
       }
     },
+    "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stellt diesen Kopfhörer auf SBC um: Seine Pakete sind kurz genug, um zwischen die Funkzeiten einer Bluetooth-Maus und -Tastatur zu passen, bei niedrigerer Bitrate als LDAC oder aptX HD."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambia estos auriculares a SBC: sus paquetes son lo bastante cortos para caber entre los turnos de radio de un ratón y un teclado Bluetooth, con una tasa de bits más baja que LDAC o aptX HD."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fait passer ce casque au SBC : ses paquets sont assez courts pour tenir entre les tours de radio d’une souris et d’un clavier Bluetooth, à un débit plus bas que le LDAC ou l’aptX HD."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このヘッドフォンを SBC に切り替えます。パケットが短く Bluetooth マウスやキーボードの電波の合間に収まりますが、ビットレートは LDAC や aptX HD より低くなります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 헤드폰을 SBC로 전환합니다. 패킷이 짧아 Bluetooth 마우스와 키보드의 무선 사용 틈에 들어가지만, 비트레이트는 LDAC나 aptX HD보다 낮습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让这副耳机改用 SBC：它的数据包足够短，能塞进蓝牙鼠标和键盘占用无线电的间隙，但码率低于 LDAC 或 aptX HD。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "讓這副耳機改用 SBC：它的封包夠短，能塞進藍牙滑鼠和鍵盤占用無線電的間隙，但位元率低於 LDAC 或 aptX HD。"
+          }
+        }
+      }
+    },
     "Sync volume with the headphones": {
       "localizations": {
         "de": {
@@ -11037,6 +11313,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用"
+          }
+        }
+      }
+    },
+    "Use %@ (shorter packets)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ verwenden (kürzere Pakete)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar %@ (paquetes más cortos)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser %@ (paquets plus courts)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ にする（短いパケット）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 사용(짧은 패킷)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用 %@（短包）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用 %@（短封包）"
           }
         }
       }

@@ -28,6 +28,20 @@ final class AppModel {
     private(set) var remoteControlBlocked = false
     // Wi-Fi is currently associated on a 2.4 GHz channel, sharing the radio band with Bluetooth
     private(set) var wifiOn24GHz = false
+    // Connected Bluetooth HID devices by kind (Coexistence.h; counts only, nothing that identifies a device), every 5 s
+    private(set) var hidCensus = A2DPHIDCensus()
+    // A Bluetooth LE mouse or trackpad shares the radio (or did within the last minute): the engine raises the bitrate more
+    // slowly and sends shorter packets where the codec allows (GitHub issue #18)
+    private(set) var bleHIDCoexistence = false
+    // The stream recently stuttered while a Bluetooth LE pointer was on the radio (see coexistenceStutter)
+    private(set) var coexistenceStutter = false
+    // The coexistence notice was closed: it stays hidden until Blue Bloom is relaunched
+    private(set) var coexistenceNoticeDismissed = false
+    // Write blocking statistics of the current stream (MediaStreamer blockStats), refreshed every second
+    private(set) var writeBlockStats = MediaStreamerBlockStats(blocksOver50ms: 0, blocksOver100ms: 0, blocksOver200ms: 0, maxBlockMs: 0,
+                                                               blockedWrites: 0, partialWrites: 0, sendBufferBytes: -1, sendLowWaterBytes: -1)
+    private(set) var shortPacketsActive = false
+    private(set) var effectiveMTU: UInt16 = 0
     // When captured audio was last thrown away because the Bluetooth link could not carry it: a dropout (see fixedRateDropouts)
     private(set) var lastDropout: Date?
     private(set) var sourceRate: Double = 0
@@ -139,6 +153,9 @@ final class AppModel {
     @ObservationIgnored private var lastInputIdle: Double = 0
     @ObservationIgnored private var lastWiFiCheck = Date.distantPast
     @ObservationIgnored private var lastWiFiSummary = ""
+    @ObservationIgnored private var lastHIDSummary = ""
+    // When the media channel refused data for 100 ms or more, over the last coexistenceWindow seconds (one entry per block)
+    @ObservationIgnored private var recentLongBlocks: [Date] = []
     @ObservationIgnored private var lastDropoutLog = Date.distantPast
     @ObservationIgnored private var stopping = false
     @ObservationIgnored private var startAfterStop = false
@@ -363,6 +380,7 @@ final class AppModel {
         }
         BBLogMessage("Disabling")
         stopping = true
+        resetCoexistenceStutter(blockStats: true)
         controller.stop { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -417,6 +435,8 @@ final class AppModel {
     private func statusChanged(_ status: LinkStatus, rate: Double, battery: Int) {
         let previous = self.status
         self.status = status
+        // Leaving streaming (idle suspend, reconnecting, stopped): a new stream starts without the old stutter
+        if previous == .streaming, status != .streaming { resetCoexistenceStutter() }
         sampleRate = rate
         // -1 when the engine has no battery level (HFP not held by Blue Bloom, session reconnecting); the UI then uses the one recorded by the system
         self.battery = battery
@@ -469,6 +489,7 @@ final class AppModel {
             lastDropout = now
         }
         droppedSeconds = dropped
+        updateCoexistenceStutter()
         bitrateHistory.append(liveKbps)
         if bitrateHistory.count > Self.historyLength { bitrateHistory.removeFirst(bitrateHistory.count - Self.historyLength) }
         refreshSessionInfo()
@@ -476,6 +497,91 @@ final class AppModel {
         refreshSystemState()
         updateOutputRouting()
         publishBattery()
+    }
+
+    // MARK: Bluetooth LE mouse and keyboard coexistence (GitHub issue #18)
+
+    // How far back a stutter counts, and how many 100 ms write blocks in that time make one (a single dropout does too)
+    private static let coexistenceWindow: TimeInterval = 60
+    private static let coexistenceBlocks = 3
+
+    // Every 5 s, with the Wi-Fi check: count the Bluetooth HID devices (read only, no permission) and log when that changes
+    private func refreshBluetoothHID() {
+        hidCensus = A2DPBluetoothHIDCensus()
+        bleHIDCoexistence = A2DPBLEHIDCoexActiveCached()
+        let summary = A2DPHIDCensusSummary(hidCensus)
+        if summary != lastHIDSummary {
+            BBLogMessage("Bluetooth HID devices: \(summary)\(bleHIDCoexistence ? " (coexistence mode)" : "")")
+            lastHIDSummary = summary
+        }
+    }
+
+    // Every second: the stream stuttered recently while a Bluetooth LE pointer shared the radio, either captured audio thrown
+    // away (a dropout) or the media channel refusing data for 100 ms or more several times. A smooth stream with the same mouse
+    // and keyboard shows no notice: they only matter when the link actually suffers
+    private func updateCoexistenceStutter() {
+        let stats = controller?.writeBlockStats ?? MediaStreamerBlockStats(blocksOver50ms: 0, blocksOver100ms: 0, blocksOver200ms: 0, maxBlockMs: 0,
+                                                                            blockedWrites: 0, partialWrites: 0, sendBufferBytes: -1, sendLowWaterBytes: -1)
+        // A new stream (a new MediaStreamer) counts from 0 again: told by its blocked writes, which only grow over a streamer's
+        // life and include no estimate of a block still going on, falling below the last reading. The 100 ms blocks are only
+        // ever added, never taken as a new stream
+        let previous = stats.blockedWrites < writeBlockStats.blockedWrites ? 0 : writeBlockStats.blocksOver100ms
+        let added = stats.blocksOver100ms > previous ? stats.blocksOver100ms - previous : 0
+        let now = Date()
+        if isStreaming, added > 0 {
+            recentLongBlocks += Array(repeating: now, count: Int(min(added, UInt64(Self.coexistenceBlocks))))
+        }
+        recentLongBlocks.removeAll { now.timeIntervalSince($0) > Self.coexistenceWindow }
+        writeBlockStats = stats
+        shortPacketsActive = controller?.shortPacketsActive ?? false
+        effectiveMTU = controller?.effectiveMTU ?? 0
+        let droppedRecently = lastDropout.map { now.timeIntervalSince($0) < Self.coexistenceWindow } ?? false
+        let stutter = isStreaming && bleHIDCoexistence && (droppedRecently || recentLongBlocks.count >= Self.coexistenceBlocks)
+        if stutter, !coexistenceStutter {
+            BBLogMessage("Stream stuttering with a Bluetooth LE pointer on the radio (\(A2DPHIDCensusSummary(hidCensus)); \(recentLongBlocks.count) write blocks >= 100 ms in \(Int(Self.coexistenceWindow)) s, dropout \(droppedRecently)): the menu shows the coexistence notice")
+        }
+        coexistenceStutter = stutter
+    }
+
+    // Forget the stutter seen so far (the codec changed, the stream stopped or left streaming, other headphones): the notice
+    // only comes back when the new stream stutters itself, not for up to 60 s from the old one. blockStats: also the last
+    // write block statistics read (the controller is going away; a new one counts from 0)
+    private func resetCoexistenceStutter(blockStats: Bool = false) {
+        recentLongBlocks.removeAll()
+        coexistenceStutter = false
+        lastDropout = nil
+        if blockStats {
+            writeBlockStats = MediaStreamerBlockStats(blocksOver50ms: 0, blocksOver100ms: 0, blocksOver200ms: 0, maxBlockMs: 0,
+                                                      blockedWrites: 0, partialWrites: 0, sendBufferBytes: -1, sendLowWaterBytes: -1)
+            shortPacketsActive = false
+            effectiveMTU = 0
+        }
+    }
+
+    // The menu's coexistence notice: streaming, a Bluetooth LE pointer on the radio, the stream stuttered, not closed
+    var showsCoexistenceNotice: Bool { isStreaming && coexistenceStutter && !coexistenceNoticeDismissed }
+
+    func dismissCoexistenceNotice() {
+        coexistenceNoticeDismissed = true
+        BBLogMessage("Coexistence notice closed")
+    }
+
+    // The codec to offer in the coexistence notice: SBC, the codec the engine caps at 2-DH3 packets (363 B) while a Bluetooth
+    // LE pointer is connected, when these headphones support it and it is not disabled. Not AAC: one access unit per packet is
+    // about 850-930 B at 320 kbps, longer than LDAC's packets, and capping it at 363 B would hold it near 120 kbps. nil while
+    // the stream already sends short packets (SBC, or aptX, also capped at 363 B)
+    var shortPacketCodec: CodecID? {
+        guard let current = configuration?.codec, current != .sbc, current != .aptX, !shortPacketsActive else { return nil }
+        guard availableCodecs.contains(.sbc), !settings.disabledCodecs.contains(.sbc) else { return nil }
+        return .sbc
+    }
+
+    // "Use SBC (shorter packets)" in the coexistence notice: prefer SBC for these headphones (switches without disconnecting)
+    func useShortPacketCodec() {
+        guard let codec = shortPacketCodec, let address = settings.activeDevice else { return }
+        BBLogMessage("Switching to \(codec.rawValue) from the coexistence notice")
+        resetCoexistenceStutter()
+        setPreferredCodec(codec, for: address)
     }
 
     // Tracks cumulative listening time and completed sessions once to gate the one-time GitHub Star prompt
@@ -516,6 +622,7 @@ final class AppModel {
             refreshAwdlHelperState()
             maybeAutoCheckForUpdates()
             wifiOn24GHz = A2DPWiFiOn24GHz()
+            refreshBluetoothHID()
             let summary = A2DPWiFiSummary()
             if summary != lastWiFiSummary {
                 if lastWiFiSummary.isEmpty {
@@ -960,9 +1067,12 @@ final class AppModel {
     // UI state in snapshot mode
     func loadPreview(status: LinkStatus, configuration: CodecConfiguration?, battery: Int, history: [Double], driver: DriverState,
                      fallback: (CodecID, CodecFallbackReason)? = nil, output: String = "Blue Bloom",
-                     remoteControlBlocked: Bool = false, wifiOn24GHz: Bool = false) {
+                     remoteControlBlocked: Bool = false, wifiOn24GHz: Bool = false, coexistence: Bool = false) {
         self.remoteControlBlocked = remoteControlBlocked
         self.wifiOn24GHz = wifiOn24GHz
+        bleHIDCoexistence = coexistence
+        coexistenceStutter = coexistence
+        hidCensus = coexistence ? A2DPHIDCensus(bleMice: 1, bleKeyboards: 1, bleOther: 0, classicHID: 0) : A2DPHIDCensus()
         deviceRate = configuration?.sampleRate ?? 0
         deviceBitDepth = 32
         deviceFloat = true

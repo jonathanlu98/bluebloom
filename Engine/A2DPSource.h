@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <IOBluetooth/IOBluetooth.h>
 #import "A2DPCodec.h"
+#import "MediaStreamer.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -91,6 +92,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 // Captured audio thrown away because the link could not carry it in time, in seconds, counted since the capture started (it
 // starts again with a new session); what is heard as dropouts. 0 without live capture
 @property (nonatomic, readonly) double droppedSeconds;
+// Write blocking statistics of the current stream (MediaStreamer blockStats; they start again when the stream is rebuilt).
+// All zero, with send buffer sizes -1, when there is no stream
+@property (nonatomic, readonly) MediaStreamerBlockStats writeBlockStats;
+// The current session caps media packets to 2-DH3 for a Bluetooth LE pointer on the radio (Coexistence.h)
+@property (nonatomic, readonly) BOOL shortPacketsActive;
+// Effective outgoing MTU handed to the encoder (0 when there is no stream)
+@property (nonatomic, readonly) uint16_t effectiveMTU;
 // Ahead of radio activity known to be coming: an adaptive bitrate holds one tier lower for this long (codecs with BitrateAdapter,
 // and LDAC's own adaptive bitrate). Nothing when not streaming or at a fixed bitrate
 - (void)braceFor:(double)seconds;

@@ -4,7 +4,10 @@
 // SBC XQ: dual channel bitpool 43 (39 at 48k), about 505 kbps (values from PipeWire a2dp-codec-sbc.c). Neither exceeds the maximum bitpool declared by the headphones.
 // Adaptive bitrate: the bitpool range configured on the headphones is [headphone minimum, the value above]; on congestion the bitpool is lowered frame by frame within that range (BitrateAdapter), then raised again;
 // frames per packet stay the same, packets get shorter (sbc_a2dp_set_bitpool). PipeWire also lowers the bitpool (pw-sbc.c codec_reduce_bitpool)
-// The AOSP encoder's filter state is global: only one encoder can exist at a time, so invalidate the old one before creating a new one.
+// The AOSP encoder's filter state is global: only one encoder can exist at a time, so invalidate the old one before creating a new one
+// (its adaptive bitrate backoff is handed over first, and it is reopened when the new one fails to open). A new outgoing MTU while
+// streaming (applyOutMTU:, e.g. the 2-DH3 cap with a Bluetooth LE pointer) reopens the same encoder in place: RTP sequence and
+// timestamp, adaptive tier and backoff carry on.
 
 #import "A2DPCodec.h"
 #import "A2DPProtocol.h"
@@ -20,6 +23,7 @@ static const size_t kSbcMaxPoolByte = 5;
 
 @interface SBCEncoder : NSObject <A2DPEncoder>
 - (void)invalidate;
+- (BOOL)reopen;
 @end
 
 static __weak SBCEncoder *gCurrentEncoder;
@@ -27,6 +31,7 @@ static __weak SBCEncoder *gCurrentEncoder;
 @implementation SBCEncoder {
     sbc_a2dp *_sbc;
     sbc_a2dp_config _config;
+    size_t _maxPayload;           // Bytes after the RTP header (outgoing MTU − 12)
     int _minBitpool;
     NSMutableData *_packet;
     uint16_t _sequence;
@@ -41,14 +46,20 @@ static __weak SBCEncoder *gCurrentEncoder;
 - (instancetype)initWithConfig:(const sbc_a2dp_config *)config minBitpool:(int)minBitpool adaptive:(BOOL)adaptive
                         outMTU:(uint16_t)outMTU guardKey:(NSString *)guardKey error:(NSString **)error {
     if ((self = [super init])) {
-        [gCurrentEncoder invalidate];
+        SBCEncoder *previous = gCurrentEncoder;
+        [previous invalidate];
         char message[200] = {0};
-        _sbc = sbc_a2dp_open(config, outMTU - kRTPHeaderBytes, message, sizeof message);
+        _sbc = outMTU > kRTPHeaderBytes ? sbc_a2dp_open(config, outMTU - kRTPHeaderBytes, message, sizeof message) : NULL;
         if (!_sbc) {
+            if (outMTU <= kRTPHeaderBytes) snprintf(message, sizeof message, "MTU %u leaves no room after the RTP header", outMTU);
+            // The previous encoder may still be streaming (MediaStreamer replaceEncoderWith: keeps it when this fails): give it its
+            // encoder state back
+            if (previous && ![previous reopen]) BBLog(@"SBC: could not reopen the previous encoder after this one failed to open");
             if (error) *error = [NSString stringWithFormat:@"Failed to open SBC encoder: %s", message];
             return nil;
         }
         _config = *config;
+        _maxPayload = outMTU - kRTPHeaderBytes;
         _minBitpool = minBitpool;
         _guardKey = [guardKey copy];
         _packet = [NSMutableData dataWithLength:outMTU];
@@ -80,9 +91,28 @@ static __weak SBCEncoder *gCurrentEncoder;
     sbc_a2dp_set_bitpool(_sbc, _pools[_adapter.tier].intValue);
 }
 
+// Closes the encoder handle (another SBC encoder is about to open) and hands the adaptive bitrate backoff to it: this instance
+// is still alive while its replacement is created, so its adapter would only save the backoff when deallocated
 - (void)invalidate {
     if (_sbc) sbc_a2dp_close(_sbc);
     _sbc = NULL;
+    [_adapter saveGuard];
+}
+
+// After invalidate, when the encoder that replaced this one failed to open: open the handle again with the same parameters
+// and the current adaptive tier
+- (BOOL)reopen {
+    if (_sbc) return YES;
+    if (gCurrentEncoder && gCurrentEncoder != self) return NO;
+    char message[200] = {0};
+    _sbc = sbc_a2dp_open(&_config, _maxPayload, message, sizeof message);
+    if (!_sbc) {
+        BBLog(@"SBC: failed to reopen the encoder: %s", message);
+        return NO;
+    }
+    sbc_a2dp_set_bitpool(_sbc, _adapter ? _pools[_adapter.tier].intValue : _config.bitpool);
+    gCurrentEncoder = self;
+    return YES;
 }
 
 - (void)dealloc {
@@ -96,6 +126,11 @@ static __weak SBCEncoder *gCurrentEncoder;
 - (double)bitrateKbps {
     return _sbc ? sbc_a2dp_bitrate_kbps(_sbc) : 0;
 }
+
+- (uint16_t)rtpSequence { return _sequence; }
+- (void)setRtpSequence:(uint16_t)sequence { _sequence = sequence; }
+- (uint32_t)rtpTimestamp { return _timestamp; }
+- (void)setRtpTimestamp:(uint32_t)timestamp { _timestamp = timestamp; }
 
 - (void)reportQueueDepth:(NSUInteger)depth {
     _depth = depth;
@@ -121,6 +156,39 @@ static __weak SBCEncoder *gCurrentEncoder;
         return NO;
     }
     [self setAdaptive:[p[@"adaptive"] boolValue]];
+    return YES;
+}
+
+// A new outgoing MTU while streaming: frames per packet follow it, so the handle is reopened with the new payload size. Checked
+// first that at least one frame at the configured (highest) bitpool still fits, so the old handle is only closed when the new
+// one can open; lower tiers only shorten the frames. Sequence number, timestamp and the adapter (tier and backoff) are kept.
+// Should the new handle still fail, the old payload size is restored; when even that fails the encoder stays closed and
+// encode: reports the error (the stream fails instead of sending nothing)
+- (BOOL)applyOutMTU:(uint16_t)outMTU {
+    if (!_sbc || outMTU <= kRTPHeaderBytes + 1) return NO;
+    size_t maxPayload = outMTU - kRTPHeaderBytes;
+    size_t frameLength = sbc_a2dp_frame_length(&_config);
+    if (frameLength == 0 || (maxPayload - 1) / frameLength < 1) return NO;
+    if (maxPayload == _maxPayload) return YES;
+    int bitpool = _adapter ? _pools[_adapter.tier].intValue : _config.bitpool;
+    size_t before = sbc_a2dp_pcm_frames_per_packet(_sbc);
+    sbc_a2dp_close(_sbc);
+    char message[200] = {0};
+    _sbc = sbc_a2dp_open(&_config, maxPayload, message, sizeof message);
+    if (!_sbc) {
+        BBLog(@"SBC: failed to reopen the encoder for MTU %u (%s); back to MTU %zu", outMTU, message, _maxPayload + kRTPHeaderBytes);
+        _sbc = sbc_a2dp_open(&_config, _maxPayload, message, sizeof message);
+        if (_sbc) {
+            sbc_a2dp_set_bitpool(_sbc, bitpool);
+        } else {
+            BBLog(@"SBC: failed to reopen the encoder at its previous MTU either (%s)", message);
+        }
+        return NO;
+    }
+    sbc_a2dp_set_bitpool(_sbc, bitpool);
+    _maxPayload = maxPayload;
+    _packet = [NSMutableData dataWithLength:outMTU];
+    BBLog(@"SBC: outgoing MTU %u applied in place, %zu → %zu samples per packet", outMTU, before, sbc_a2dp_pcm_frames_per_packet(_sbc));
     return YES;
 }
 
@@ -237,6 +305,25 @@ static int BlockCount(uint8_t bit) {
                                   @"adaptive": @(options.sbcAdaptive) };
     return [[CodecConfiguration alloc] initWithCodec:self.identifier element:[NSData dataWithBytes:bytes length:sizeof bytes]
                                           sampleRate:rate bitsPerSample:16 nominalKbps:kbps summary:summary parameters:parameters];
+}
+
+// 2-DH3 cap with a Bluetooth LE pointer on the radio: frames per packet are fixed when the encoder opens, from the configured
+// (highest) bitpool, so check that bitpool: joint stereo high quality (bitpool 51/53) fits 2-3 frames, 256-384 samples, in
+// 363 B, and so does SBC XQ at 48 kHz (2 frames of 168 B); SBC XQ at 44.1 kHz (184 B frames) fits only one and stays
+// uncapped. Adaptive steps then only shorten the frames
+- (uint16_t)shortPacketMTUForOutMTU:(uint16_t)outMTU configuration:(CodecConfiguration *)configuration {
+    if (outMTU <= kA2DP2DH3L2CAPMTU || ![configuration.codec isEqualToString:CodecIDSBC]) return outMTU;
+    NSDictionary *p = configuration.parameters;
+    sbc_a2dp_config config = {
+        .sample_rate = (int)configuration.sampleRate, .channel_mode = [p[@"mode"] intValue], .block_length = [p[@"blocks"] intValue],
+        .subbands = [p[@"subbands"] intValue], .allocation = [p[@"allocation"] intValue], .bitpool = [p[@"bitpool"] intValue],
+    };
+    size_t frameLength = sbc_a2dp_frame_length(&config);
+    size_t payload = kA2DP2DH3L2CAPMTU - kRTPHeaderBytes - 1;  // after the RTP header and the 1-byte payload header
+    if (frameLength == 0 || config.block_length <= 0 || config.subbands <= 0) return outMTU;
+    size_t frames = MIN((size_t)kSbcMaxFramesPerPacket, payload / frameLength);
+    size_t samples = frames * (size_t)(config.block_length * config.subbands);
+    return frames > 0 && samples >= kA2DPShortPacketMinSamples ? kA2DP2DH3L2CAPMTU : outMTU;
 }
 
 - (id<A2DPEncoder>)encoderForConfiguration:(CodecConfiguration *)configuration outMTU:(uint16_t)outMTU options:(CodecOptions *)options error:(NSString **)error {

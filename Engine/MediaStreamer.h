@@ -10,6 +10,22 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// How long the media channel refused data, over the streamer's life (every start and pause), for logs and diagnostics. A block
+// runs from the first write the channel refuses until the next one it takes; blocks that begin during the warm-up after a
+// start (headphones filling their buffer) are not counted. A gap of 100 ms or more can empty a ~200 ms headphone buffer even
+// when no captured audio is thrown away. A block still going on is counted as if it ended when blockStats is read, and one
+// going on when the stream pauses ends there. Kept by the media thread without locks; read with MediaStreamer blockStats
+typedef struct {
+    uint64_t blocksOver50ms;      // blocks that lasted at least 50 ms
+    uint64_t blocksOver100ms;     // ... at least 100 ms (also counted above)
+    uint64_t blocksOver200ms;     // ... at least 200 ms (also counted above)
+    double maxBlockMs;            // longest block
+    uint64_t blockedWrites;       // writes refused (send buffer not empty, or EAGAIN)
+    uint64_t partialWrites;       // writes the kernel took only part of
+    int sendBufferBytes;          // SO_SNDBUF read back after setting it to one packet (-1 when it could not be read)
+    int sendLowWaterBytes;        // SO_SNDLOWAT read back likewise
+} MediaStreamerBlockStats;
+
 @interface MediaStreamer : NSObject
 // Called when the source runs out (test tone, file)
 @property (nonatomic, copy, nullable) void (^finishedHandler)(void);
@@ -21,6 +37,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Bitrate actually written into the media channel over the last second (kbps, including RTP headers); readable from any thread
 @property (nonatomic, readonly) double recentKbps;
 @property (nonatomic, readonly) id<A2DPEncoder> encoder;
+// Snapshot of the write blocking statistics; readable from any thread without holding the media thread off
+@property (nonatomic, readonly) MediaStreamerBlockStats blockStats;
 
 - (instancetype)initWithSocket:(L2CAPSocket *)socket rate:(double)rate source:(id<PCMSource>)source
                        encoder:(id<A2DPEncoder>)encoder label:(NSString *)label;

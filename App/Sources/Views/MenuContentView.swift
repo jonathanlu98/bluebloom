@@ -322,10 +322,11 @@ struct NowPlayingCard: View {
         let showsVolume = model.isStreaming && model.remoteControlBlocked && model.settings.volumeSync
         let showsDropouts = model.fixedRateDropouts
         let showsWiFi24 = model.wifiOn24GHz && model.isConnected
+        let showsCoexistence = model.showsCoexistenceNotice
         VStack(alignment: .leading, spacing: 12) {
             StreamFormatMenu(configuration: configuration)
             // Notices are grouped, with tighter spacing inside the group
-            if showsFallback || showsVolume || showsDropouts || showsWiFi24 {
+            if showsFallback || showsVolume || showsDropouts || showsWiFi24 || showsCoexistence {
                 VStack(alignment: .leading, spacing: 6) {
                     if showsFallback, let fallback = model.fallbackCodec {
                         Label {
@@ -355,6 +356,10 @@ struct NowPlayingCard: View {
                                 .font(.system(size: 11))
                         }
                     }
+                    // A Bluetooth LE mouse or keyboard shares the radio and the stream stuttered (AppModel.showsCoexistenceNotice)
+                    if showsCoexistence {
+                        coexistenceNotice
+                    }
                     if showsWiFi24 {
                         Label("Wi-Fi is on 2.4 GHz — switch to 5 GHz for best stability", systemImage: "wifi.exclamationmark")
                             .labelStyle(.compact)
@@ -382,6 +387,44 @@ struct NowPlayingCard: View {
             .opacity(model.isStreaming ? 1 : 0.35)
             .padding(.horizontal, -Card<EmptyView>.padding)
             .padding(.bottom, -Card<EmptyView>.padding)
+    }
+
+    // Bluetooth LE mice and keyboards take the radio ahead of the headphones (GitHub issue #18). Shown only after the stream
+    // stuttered with one connected; offers what helps most first: pausing AirDrop/AirPlay discovery (when not on yet), then SBC,
+    // which the engine sends in 2-DH3 packets (363 B) while the pointer is connected (not offered when the stream already sends
+    // short packets). The tooltip explains the rest. Closing it hides it until Blue Bloom is relaunched
+    private var coexistenceNotice: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Label("A Bluetooth mouse or keyboard is competing with the headphones", systemImage: "computermouse")
+                    .labelStyle(.compact)
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+                    .help(Text("Bluetooth LE mice and keyboards get the radio ahead of the headphones, and macOS doesn't give Blue Bloom's stream the priority it gives its own audio. Blue Bloom already sends shorter packets where the codec allows and raises the bitrate more slowly. If the sound still breaks up, switch to SBC, which Blue Bloom then sends in short packets that fit between the mouse's and keyboard's turns on the radio, plug in the USB receiver of a mouse or keyboard that has one to keep LDAC, or let macOS play to these headphones for now."))
+                Spacer(minLength: 0)
+                Button {
+                    model.dismissCoexistenceNotice()
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .help(Text("Hide until Blue Bloom restarts"))
+                .accessibilityLabel(Text("Close"))
+            }
+            if !model.settings.pauseAWDLWhileStreaming {
+                Button("Pause AirDrop and AirPlay while streaming") { model.setPauseAWDLWhileStreaming(true) }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+                    .help(Text("Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then."))
+            }
+            if let codec = model.shortPacketCodec {
+                Button(String(localized: "Use \(Format.codecName(codec)) (shorter packets)")) { model.useShortPacketCodec() }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11))
+                    .help(Text("Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD."))
+            }
+        }
     }
 
     private var deviceFormat: String? {

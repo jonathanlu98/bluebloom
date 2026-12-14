@@ -148,6 +148,18 @@ typedef struct {
 // as a failed step-up, so nothing is blocked. Call from the thread that encodes
 void ldac_a2dp_brace(ldac_a2dp *codec, double seconds);
 
+// ABR only (our addition, the LDAC side of BitrateAdapter's slow recovery; GitHub issue #18): while enabled, a step-up
+// waits until the queue has stayed empty for 15 s since the last tier change (on top of libldac's own wait), a drop within
+// 12 s of a step-up counts as the step-up failing (instead of 3 s), dropping out of the same tier twice within 60 s blocks
+// that tier however long it held in between, and blocks start at 120 s and double up to 600 s (reset after holding 60 s).
+// Meant for intermittent radio load that comes and goes faster than the normal rules notice: a Bluetooth LE mouse that
+// rests for 4 s and then moves again let the old 3 s rule step up after 2 s and drop again on every movement. The engine
+// turns it on with 2.4 GHz Wi-Fi, a Bluetooth LE pointer connected, or the slow-abr experiment. Default off; may be changed
+// at any time from the thread that encodes; turning it off cuts a running backoff and block to the normal 300 s maximum, and
+// ldac_a2dp_set_abr_guard likewise cuts a restored guard to the current mode's maximum. No effect when not in ABR mode
+void ldac_a2dp_set_slow_recovery(ldac_a2dp *codec, int enabled);
+int ldac_a2dp_slow_recovery(const ldac_a2dp *codec);
+
 // Get / set the backoff state, used to carry it across encoder instances (a new stream continues from the previous
 // stream's conclusion and starts below the blocked tier). No effect when not in ABR mode
 void ldac_a2dp_get_abr_guard(const ldac_a2dp *codec, ldac_abr_guard *guard);

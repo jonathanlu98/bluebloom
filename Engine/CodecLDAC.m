@@ -5,6 +5,7 @@
 #import "A2DPCodec.h"
 #import "A2DPProtocol.h"
 #import "BBLog.h"
+#import "Coexistence.h"
 #include <os/lock.h>
 #include "ldac_a2dp.h"
 
@@ -43,6 +44,7 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
     BOOL _adaptive;
     NSString *_guardKey;
     NSString *_abrError;  // ldac_a2dp_tick_abr failure, reported by the next encode (the tick has no error path of its own)
+    BOOL _slowRecovery;   // last value handed to ldac_a2dp_set_slow_recovery
 }
 
 - (instancetype)initWithRate:(double)rate quality:(NSInteger)quality outMTU:(uint16_t)outMTU guardKey:(NSString *)guardKey
@@ -58,6 +60,8 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
         _adaptive = quality == kLdacQualityAdaptive;
         _guardKey = [guardKey copy];
         if (_adaptive) {
+            // The mode first: a restored guard is cut to that mode's backoff maximum
+            [self followSlowRecovery];
             os_unfair_lock_lock(&gAbrGuardLock);
             NSValue *saved = gAbrGuards[_guardKey];
             os_unfair_lock_unlock(&gAbrGuardLock);
@@ -103,12 +107,26 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
 - (void)setRtpTimestamp:(uint32_t)timestamp { _timestamp = timestamp; }
 
 - (void)reportQueueDepth:(NSUInteger)depth {
+    [self followSlowRecovery];
     ldac_a2dp_set_queue_depth(_ldac, (int)MIN(depth, (NSUInteger)255));
+}
+
+// Slow recovery follows the engine-wide switch (2.4 GHz Wi-Fi, a Bluetooth LE pointer, the slow-abr experiment), the same one
+// BitrateAdapter uses for SBC and AAC. A lock-free read on the streaming thread; the census behind it runs on the main thread
+- (void)followSlowRecovery {
+    if (!_adaptive) return;
+    BOOL slow = A2DPSlowRecoveryCached();
+    if (slow == _slowRecovery) return;
+    _slowRecovery = slow;
+    ldac_a2dp_set_slow_recovery(_ldac, slow);
+    BBLog(@"LDAC adaptive bitrate: slow recovery %@", slow ? @"on (radio coexistence: step up after 15 s without backlog, "
+                                                             @"a drop within 12 s of a step-up blocks that tier)" : @"off");
 }
 
 // Wall-clock ABR (MediaStreamer pump): libldac keeps ticking every 20 ms while the media channel is blocked
 - (void)tickAdaptiveBitrate:(double)dt queueDepth:(NSUInteger)depth {
     if (!_adaptive || _abrError) return;
+    [self followSlowRecovery];
     char message[200] = {0};
     if (ldac_a2dp_tick_abr(_ldac, (int)MIN(depth, (NSUInteger)255), dt, message, sizeof message) < 0) {
         _abrError = [NSString stringWithFormat:@"LDAC adaptive bitrate error: %s", message];
