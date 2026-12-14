@@ -456,6 +456,10 @@ int main(void) {
             {"VBR peak 320k", 48000, 320000, YES, SignalTones, 0, 20},
             {"VBR capped by MTU 895", 44100, 0, YES, SignalTones, 895, 18},
             {"VBR capped by MTU 679", 48000, 0, YES, SignalTones, 679, 18},
+            // The 2-DH3 SDU size (kA2DP2DH3L2CAPMTU, GitHub issue #18): AAC is not capped to it (one access unit per packet),
+            // but an AU must still fit and decode when the channel MTU is that small
+            {"VBR capped by MTU 363 (2-DH3)", 44100, 0, YES, SignalTones, 363, 12},
+            {"VBR capped by MTU 363 (2-DH3)", 48000, 0, YES, SignalTones, 363, 12},
             {"Pure sine CBR 256k", 44100, 256000, NO, SignalPureTones, 0, 40},
             {"Pure sine VBR peak 320k", 48000, 320000, YES, SignalPureTones, 0, 40},
             {"Transient CBR 320k", 44100, 320000, NO, SignalTransients, 0, 0},

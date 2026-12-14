@@ -7,6 +7,7 @@
 #import "BBLog.h"
 #import "A2DPProtocol.h"
 #import "ClassicXPC.h"
+#import "Coexistence.h"
 #import "MediaStreamer.h"
 #import "AvrcpController.h"
 #import "HandsfreeGateway.h"
@@ -20,7 +21,8 @@ static const double kRequestTimeout = 5;
 // When the media channel is stalled (baseband flow-off / DSP deadlock), our Classic L2CAP queue has non-flushable TX packets
 // ahead of ABORT, so ABORT either gets answered right away or never leaves the controller: fail fast and force a fresh link
 static const double kStallAbortTimeout = 1.5;
-// How often to check whether Wi-Fi switched between 2.4 GHz and 5 GHz while streaming (to cap/uncap effective MTU to 2-DH5)
+// How often to check whether Wi-Fi switched between 2.4 GHz and 5 GHz while streaming (to cap/uncap effective MTU to 2-DH5),
+// and whether a Bluetooth LE pointer is connected (Coexistence.h: slow adaptive bitrate recovery, 2-DH3 packets where the codec allows)
 static const double kWiFiCheckInterval = 5.0;
 // Grabbing the signaling channel: one request at a time, sent every 40ms from the next free session (overlapping requests on
 // the same session get 1803 "Already connected" from bluetoothd) until we win or time out. Before the link is up a request is
@@ -307,6 +309,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     uint64_t _suspendedTicks;
     uint64_t _streamingSinceTicks;
     BOOL _wifi24GHz;
+    BOOL _bleHIDCoex;             // a Bluetooth LE pointer shares the radio (A2DPBLEHIDCoexActiveCached at the last check)
     uint16_t _encoderMTU;
     uint64_t _lastWiFiCheckTicks;
     BOOL _testFinished;
@@ -1925,16 +1928,29 @@ static const double kQuietPollInterval = 0.02;
             return;
         }
         _wifi24GHz = A2DPWiFiOn24GHz();
+        [self refreshBLEHIDCoexistence];
         _lastWiFiCheckTicks = mach_absolute_time();
-        _encoderMTU = [_codec effectiveMTUForOutMTU:_media.outMTU prefer2DH5:_wifi24GHz];
+        uint16_t uncappedMTU = [_codec effectiveMTUForOutMTU:_media.outMTU prefer2DH5:_wifi24GHz];
+        _encoderMTU = [self encoderMTUForConfiguration:_configuration];
         NSString *wifiSummary = A2DPWiFiSummary();
-        if (_encoderMTU < _media.outMTU) {
+        if (_encoderMTU < uncappedMTU) {
+            BBLog(@"Bluetooth LE pointer on the radio (Wi-Fi: %@): capping effective media MTU %u → %u (single 2-DH3 packet)", wifiSummary,
+                _media.outMTU, _encoderMTU);
+        } else if (_encoderMTU < _media.outMTU) {
             BBLog(@"Wi-Fi is on %@: capping effective media MTU %u → %u (single 2-DH5 slot)", wifiSummary, _media.outMTU, _encoderMTU);
         } else {
             BBLog(@"Wi-Fi: %@; effective media MTU %u (channel MTU %u)", wifiSummary, _encoderMTU, _media.outMTU);
         }
         NSString *error = nil;
         id<A2DPEncoder> encoder = [_codec encoderForConfiguration:_configuration outMTU:_encoderMTU options:[self encoderOptions] error:&error];
+        if (!encoder && _encoderMTU < uncappedMTU) {
+            // The short packet cap is an optimization: when the encoder cannot open at it, stream at the usual MTU instead
+            BBLog(@"%@ encoder creation at the 2-DH3 MTU %u failed (%@), using effective media MTU %u instead", _codec.displayName,
+                _encoderMTU, error, uncappedMTU);
+            _encoderMTU = uncappedMTU;
+            error = nil;
+            encoder = [_codec encoderForConfiguration:_configuration outMTU:_encoderMTU options:[self encoderOptions] error:&error];
+        }
         if (!encoder) {
             BBLog(@"%@ encoder creation failed: %@", _codec.displayName, error);
             _failedCodecs[_codec.identifier] = @(CodecFallbackEncoderUnavailable);
@@ -1947,12 +1963,14 @@ static const double kQuietPollInterval = 0.02;
         _streamer.stallHandler = ^(double maxKbps) { [weakSelf mediaStalled:maxKbps]; };
         _streamer.finishedHandler = ^{ [weakSelf stopWithReason:@"Audio playback finished" exitCode:0]; };
     } else {
-        // Recheck Wi-Fi band on resume from idle suspend in case it switched while suspended
+        // Recheck Wi-Fi band and Bluetooth LE pointers on resume from idle suspend in case they changed while suspended
         BOOL wifi24 = A2DPWiFiOn24GHz();
+        BOOL coexChanged = [self refreshBLEHIDCoexistence];
         _lastWiFiCheckTicks = mach_absolute_time();
-        if (wifi24 != _wifi24GHz) {
+        if (wifi24 != _wifi24GHz || coexChanged) {
+            NSString *reason = [self linkChangeReasonWiFi:wifi24 != _wifi24GHz coexistence:coexChanged wifi24:wifi24];
             _wifi24GHz = wifi24;
-            [self applyEffectiveMTUIfNeeded];
+            [self applyEffectiveMTUIfNeeded:reason];
         }
     }
     BBLog(@"START accepted, streaming %@", _configuration.summary);
@@ -1989,6 +2007,22 @@ static const double kQuietPollInterval = 0.02;
 - (double)droppedSeconds {
     SystemAudioSource *capture = _systemAudio;
     return capture && capture.sampleRate > 0 ? (double)capture.droppedFrames / capture.sampleRate : 0;
+}
+
+- (MediaStreamerBlockStats)writeBlockStats {
+    MediaStreamer *streamer = _streamer;
+    if (streamer) return streamer.blockStats;
+    MediaStreamerBlockStats none = { .sendBufferBytes = -1, .sendLowWaterBytes = -1 };
+    return none;
+}
+
+- (BOOL)shortPacketsActive {
+    return _streamer && _media && _codec && _encoderMTU > 0 &&
+           _encoderMTU < [_codec effectiveMTUForOutMTU:_media.outMTU prefer2DH5:_wifi24GHz];
+}
+
+- (uint16_t)effectiveMTU {
+    return _streamer ? _encoderMTU : 0;
 }
 
 // Encoder error while streaming: with live capture (idle timer present), close the stream within this session and switch to
@@ -2087,9 +2121,11 @@ static const double kQuietPollInterval = 0.02;
         BBTicksToSeconds(now - _lastWiFiCheckTicks) >= kWiFiCheckInterval) {
         _lastWiFiCheckTicks = now;
         BOOL wifi24 = A2DPWiFiOn24GHz();
-        if (wifi24 != _wifi24GHz) {
+        BOOL coexChanged = [self refreshBLEHIDCoexistence];
+        if (wifi24 != _wifi24GHz || coexChanged) {
+            NSString *reason = [self linkChangeReasonWiFi:wifi24 != _wifi24GHz coexistence:coexChanged wifi24:wifi24];
             _wifi24GHz = wifi24;
-            [self applyEffectiveMTUIfNeeded];
+            [self applyEffectiveMTUIfNeeded:reason];
         }
     }
 
@@ -2191,15 +2227,47 @@ static const double kQuietPollInterval = 0.02;
     _pendingReconfigure = YES;
 }
 
-- (void)applyEffectiveMTUIfNeeded {
+// Main queue. Takes a census of the Bluetooth HID devices (Coexistence.h; this also updates the flag the media thread reads
+// for slow adaptive bitrate recovery) and returns YES when _bleHIDCoex changed
+- (BOOL)refreshBLEHIDCoexistence {
+    A2DPHIDCensus census = A2DPBluetoothHIDCensus();
+    BOOL coex = A2DPBLEHIDCoexActiveCached();
+    if (coex == _bleHIDCoex) return NO;
+    _bleHIDCoex = coex;
+    if (coex) {
+        BBLog(@"Bluetooth LE pointer on the radio (%@): coexistence mode on (slow adaptive bitrate recovery, 2-DH3 packets where the codec allows)",
+            A2DPHIDCensusSummary(census));
+    } else {
+        BBLog(@"No Bluetooth LE pointer for %.0f s (%@): coexistence mode off", kA2DPBLEHIDCoexHoldSeconds, A2DPHIDCensusSummary(census));
+    }
+    return YES;
+}
+
+- (NSString *)linkChangeReasonWiFi:(BOOL)wifiChanged coexistence:(BOOL)coexChanged wifi24:(BOOL)wifi24 {
+    NSMutableArray<NSString *> *reasons = [NSMutableArray array];
+    if (wifiChanged) [reasons addObject:wifi24 ? @"Wi-Fi switched to 2.4 GHz" : @"Wi-Fi left 2.4 GHz"];
+    if (coexChanged) [reasons addObject:_bleHIDCoex ? @"Bluetooth LE pointer connected" : @"Bluetooth LE pointer gone"];
+    return [NSString stringWithFormat:@"%@ (Wi-Fi: %@)", [reasons componentsJoinedByString:@", "], A2DPWiFiSummary()];
+}
+
+// Effective outgoing MTU for an encoder of this configuration: the codec's 2-DH5 cap on 2.4 GHz Wi-Fi, then its 2-DH3 cap
+// while a Bluetooth LE pointer shares the radio (never above the channel MTU; the codec decides whether it applies)
+- (uint16_t)encoderMTUForConfiguration:(CodecConfiguration *)configuration {
+    uint16_t mtu = [_codec effectiveMTUForOutMTU:_media.outMTU prefer2DH5:_wifi24GHz];
+    if (_bleHIDCoex && configuration) {
+        uint16_t shortMTU = [_codec shortPacketMTUForOutMTU:mtu configuration:configuration];
+        if (shortMTU > 0 && shortMTU < mtu) mtu = shortMTU;
+    }
+    return mtu;
+}
+
+- (void)applyEffectiveMTUIfNeeded:(NSString *)reason {
     if (!_streamer || !_media || !_codec || !_configuration) return;
-    uint16_t targetMTU = [_codec effectiveMTUForOutMTU:_media.outMTU prefer2DH5:_wifi24GHz];
+    uint16_t targetMTU = [self encoderMTUForConfiguration:_configuration];
     if (targetMTU == _encoderMTU) {
-        BBLog(@"Wi-Fi band changed (%@); effective media MTU stays %u for %@", A2DPWiFiSummary(), _encoderMTU, _codec.displayName);
+        BBLog(@"%@; effective media MTU stays %u for %@", reason, _encoderMTU, _codec.displayName);
         return;
     }
-    NSString *reason = _wifi24GHz ? @"Wi-Fi switched to 2.4 GHz (capping to single 2-DH5 slot)"
-                                  : @"Wi-Fi left 2.4 GHz (restoring full media MTU)";
     if ([_streamer applyOutMTU:targetMTU]) {
         BBLog(@"%@: effective media MTU %u → %u (applied in place by the encoder)", reason, _encoderMTU, targetMTU);
         _encoderMTU = targetMTU;
@@ -2236,7 +2304,7 @@ static const double kQuietPollInterval = 0.02;
         return YES;
     }
     A2DPCodec *codec = _codec;
-    uint16_t mtu = [_codec effectiveMTUForOutMTU:_media.outMTU prefer2DH5:_wifi24GHz];
+    uint16_t mtu = [self encoderMTUForConfiguration:configuration];
     CodecOptions *options = [self encoderOptions];
     __block NSString *error = nil;
     BOOL replaced = [_streamer replaceEncoderWith:^id<A2DPEncoder> {

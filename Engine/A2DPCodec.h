@@ -161,6 +161,13 @@ extern CodecID const CodecIDLDAC NS_SWIFT_NAME(ldac);          // @"ldac"
 // defaults to capping at kA2DP2DH5L2CAPMTU so each media SDU fits in a single 2-DH5 baseband slot instead of fragmenting
 // across multiple 2.4 GHz TX opportunities; codecs whose packet size is fixed or requires a larger MTU override this
 - (uint16_t)effectiveMTUForOutMTU:(uint16_t)outMTU prefer2DH5:(BOOL)prefer2DH5;
+// Short packets while a Bluetooth LE pointer shares the radio (A2DPBLEHIDCoexActiveCached, GitHub issue #18): the effective
+// MTU to use instead of outMTU (already capped by effectiveMTUForOutMTU:prefer2DH5:) so each media SDU fits a 2-DH3 baseband
+// packet (2.5 ms on air instead of 3.75 ms for 2-DH5), or outMTU itself when this codec should not be capped. The default
+// keeps outMTU: codecs whose packet size is fixed (LDAC), that send one access unit per packet (AAC), or plugins that do not
+// override it are left alone. An override returns kA2DP2DH3L2CAPMTU only when a packet that size still carries a whole number
+// of frames and at least kA2DPShortPacketMinSamples samples, never more than outMTU
+- (uint16_t)shortPacketMTUForOutMTU:(uint16_t)outMTU configuration:(CodecConfiguration *)configuration;
 // Create the encoder after the media channel is open; outMTU is the media channel's outgoing MTU
 - (nullable id<A2DPEncoder>)encoderForConfiguration:(CodecConfiguration *)configuration outMTU:(uint16_t)outMTU
                                              options:(CodecOptions *)options error:(NSString *_Nullable *_Nullable)error;
@@ -168,10 +175,18 @@ extern CodecID const CodecIDLDAC NS_SWIFT_NAME(ldac);          // @"ldac"
 
 // Largest L2CAP SDU payload that fits in a single Bluetooth EDR 2-DH5 packet (679 B ACL payload minus 4 B L2CAP header)
 static const uint16_t kA2DP2DH5L2CAPMTU = 675;
+// Largest L2CAP SDU payload that fits in a single Bluetooth EDR 2-DH3 packet (367 B ACL payload minus 4 B L2CAP header): 3
+// slots plus the 1-slot reply, 2.5 ms on air, short enough for the gaps a 7.5 ms Bluetooth LE mouse leaves
+static const uint16_t kA2DP2DH3L2CAPMTU = 363;
+// Fewest samples (per channel) a 2-DH3 packet must carry for the cap to apply: 256 is what LDAC already sends per packet at its
+// highest tier (2 frames of 128), so short packets never go out more often than the link already handles; below that the
+// extra packets cost more airtime than the shorter ones save
+static const size_t kA2DPShortPacketMinSamples = 256;
 
 // YES when the Mac's Wi-Fi interface is powered on and associated on a 2.4 GHz channel (shares the 2.4 GHz ISM band with Bluetooth)
 BOOL A2DPWiFiOn24GHz(void);
-// Lock-free cached result of the last A2DPWiFiOn24GHz() query, safe to call on real-time streaming queues
+// Lock-free cached result of the last A2DPWiFiOn24GHz() query, safe to call on real-time streaming queues; NO until the first
+// query (it never queries CoreWLAN itself)
 BOOL A2DPWiFiOn24GHzCached(void);
 // Privacy-safe Wi-Fi band/width summary for logs (e.g. "2.4 GHz (20 MHz)", "5 GHz (80 MHz)", "not connected", "off"; no SSID, BSSID or channel number)
 NSString *A2DPWiFiSummary(void);

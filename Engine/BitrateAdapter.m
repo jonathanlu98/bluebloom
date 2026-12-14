@@ -1,7 +1,7 @@
 #import "BitrateAdapter.h"
 #include <stdatomic.h>
 #import "A2DPCodec.h"
-#import "BBExperiments.h"
+#import "Coexistence.h"
 #import "BBLog.h"
 #include <os/lock.h>
 
@@ -13,11 +13,17 @@ static const double kProbeFailSeconds = 3;
 static const double kProbeHoldSeconds = 30;
 static const double kBackoffInitial = 30;
 static const double kBackoffMax = 300;
+// Slow recovery: a drop this long after a raise still counts as the raise failing. Bluetooth LE mouse and keyboard traffic
+// comes and goes with the user's hands (GitHub issue #18): a raise made while the mouse rests holds for the few seconds
+// until it moves again, longer than kProbeFailSeconds, so the tier was never locked out and the bitrate bounced every time
+static const double kSlowProbeFailSeconds = 12;
 
-// Automatic on 2.4 GHz Wi-Fi (or always when BBExperiments.slowABR is on): wait longer before trying a higher tier and
-// much longer after a failed attempt, so the bitrate does not bounce between two tiers under 2.4 GHz radio coexistence
-static BOOL UseSlowRecovery(void) { return [BBExperiments shared].slowABR || A2DPWiFiOn24GHzCached(); }
+// Automatic on 2.4 GHz Wi-Fi, with a Bluetooth LE pointer connected, or always when BBExperiments.slowABR is on
+// (A2DPSlowRecoveryCached): wait longer before trying a higher tier and much longer after a failed attempt, so the bitrate
+// does not bounce between two tiers under radio coexistence
+static BOOL UseSlowRecovery(void) { return A2DPSlowRecoveryCached(); }
 static double RaiseSeconds(void) { return UseSlowRecovery() ? 15 : kRaiseSeconds; }
+static double ProbeFailSeconds(void) { return UseSlowRecovery() ? kSlowProbeFailSeconds : kProbeFailSeconds; }
 static double ProbeHoldSeconds(void) { return UseSlowRecovery() ? 60 : kProbeHoldSeconds; }
 static double BackoffInitial(void) { return UseSlowRecovery() ? 120 : kBackoffInitial; }
 static double BackoffMax(void) { return UseSlowRecovery() ? 600 : kBackoffMax; }
@@ -71,11 +77,12 @@ static os_unfair_lock gGuardLock = OS_UNFAIR_LOCK_INIT;
             [saved getValue:&guard size:sizeof guard];
             double topKbps = _tierKbps[0].doubleValue;
             // Only carry over backoff when this ladder actually reaches the bitrate that failed
+            // A guard saved under slow recovery (backoff up to 600 s) is cut to the current mode's maximum
             if (guard.failedKbps > 0 && guard.failedKbps <= topKbps + 0.5) {
-                _backoff = guard.backoff > 0 ? guard.backoff : BackoffInitial();
+                _backoff = guard.backoff > 0 ? MIN(guard.backoff, BackoffMax()) : BackoffInitial();
                 _failedKbps = guard.failedKbps;
             }
-            double remaining = guard.remaining - (CFAbsoluteTimeGetCurrent() - guard.savedAt);
+            double remaining = MIN(guard.remaining - (CFAbsoluteTimeGetCurrent() - guard.savedAt), BackoffMax());
             if (guard.ceilingKbps > 0 && remaining > 0 && topKbps > guard.ceilingKbps + 0.5) {
                 int ceiling = _tierCount - 1;
                 for (int i = 0; i < _tierCount; i++) {
@@ -97,6 +104,10 @@ static os_unfair_lock gGuardLock = OS_UNFAIR_LOCK_INIT;
 }
 
 - (void)dealloc {
+    [self saveGuard];
+}
+
+- (void)saveGuard {
     BOOL blocking = _ceiling >= 0 && _ceiling < _tierCount && _clock < _ceilingUntil;
     Guard guard = {
         blocking ? _tierKbps[_ceiling].doubleValue : 0,
@@ -150,11 +161,16 @@ static os_unfair_lock gGuardLock = OS_UNFAIR_LOCK_INIT;
     }
     BOOL blocking = _ceiling >= 0 && _clock < _ceilingUntil;
     if (!blocking) _ceiling = -1;
+    // Slow recovery may have just turned off (the Bluetooth LE pointer went away): a backoff or lockout from it (up to 600 s)
+    // is cut to the normal maximum
+    double backoffMax = BackoffMax();
+    if (_backoff > backoffMax) _backoff = backoffMax;
+    if (blocking && _ceilingUntil - _clock > backoffMax) _ceilingUntil = _clock + backoffMax;
     if (depth > 0) _calmSince = _clock;
     int drop = _clock - _lastDrop < kDropInterval ? 0 : depth >= kDropTwoDepth ? 2 : depth >= kDropDepth ? 1 : 0;
     if (drop && _tier < _tierCount - 1) {
         int tier = MIN(_tier + drop, _tierCount - 1);
-        if (_probeTier >= 0 && tier > _probeTier && _clock - _probeStart < kProbeFailSeconds) {
+        if (_probeTier >= 0 && tier > _probeTier && _clock - _probeStart < ProbeFailSeconds()) {
             if (_failedKbps <= 0) _backoff = BackoffInitial();
             _failedKbps = _tierKbps[_probeTier].doubleValue;
             _ceiling = _probeTier + 1;

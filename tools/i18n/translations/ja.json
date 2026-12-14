@@ -251,5 +251,12 @@
   "Enjoying Blue Bloom?": "Blue Bloom を気に入りましたか？",
   "A star on GitHub helps others find it.": "GitHub で Star を付けると、他の人も見つけやすくなります。",
   "No Thanks": "いいえ",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom はアップデート確認時のみ GitHub に接続します（「一般」設定でオフにできます）。データは収集せず、ログはこの Mac 内に留まります。"
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom はアップデート確認時のみ GitHub に接続します（「一般」設定でオフにできます）。データは収集せず、ログはこの Mac 内に留まります。",
+  "A Bluetooth mouse or keyboard is competing with the headphones": "Bluetooth マウスまたはキーボードがヘッドフォンと電波を取り合っています",
+  "Bluetooth LE mice and keyboards get the radio ahead of the headphones, and macOS doesn't give Blue Bloom's stream the priority it gives its own audio. Blue Bloom already sends shorter packets where the codec allows and raises the bitrate more slowly. If the sound still breaks up, switch to SBC, which Blue Bloom then sends in short packets that fit between the mouse's and keyboard's turns on the radio, plug in the USB receiver of a mouse or keyboard that has one to keep LDAC, or let macOS play to these headphones for now.": "Bluetooth LE のマウスやキーボードはヘッドフォンより優先して電波を使い、macOS は自身のオーディオのような優先度を Blue Bloom のストリームには与えません。Blue Bloom はコーデックが許す範囲で短いパケットを送り、ビットレートをゆっくり戻すようにしています。それでも音が途切れる場合は、SBC に切り替えると Blue Bloom がマウスやキーボードの電波の合間に収まる短いパケットで送ります。USB レシーバー付きのマウスやキーボードならレシーバーを挿して LDAC を維持するか、しばらく macOS にこのヘッドフォンで再生させてください。",
+  "Close": "閉じる",
+  "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": "5 GHz の Wi-Fi でも効果があります：AirDrop と AirPlay の検出はときどき 2.4 GHz に切り替わります。",
+  "Hide until Blue Bloom restarts": "Blue Bloom を再起動するまで隠す",
+  "Use %@ (shorter packets)": "%@ にする（短いパケット）",
+  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "このヘッドフォンを SBC に切り替えます。パケットが短く Bluetooth マウスやキーボードの電波の合間に収まりますが、ビットレートは LDAC や aptX HD より低くなります。"
 }

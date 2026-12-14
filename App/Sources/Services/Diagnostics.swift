@@ -1,9 +1,11 @@
 // Diagnostics for bug reports, from the About pane:
-//   - "Copy Diagnostics": a text summary (build, system, settings, audio, connection, Wi-Fi, remembered headphones with
+//   - "Copy Diagnostics": a text summary (build, system, settings, audio, connection with the media channel's write blocking
+//     statistics, Wi-Fi, Bluetooth HID devices as counts by kind (no names or addresses), remembered headphones with
 //     their Device ID record and the codec capability bytes they declared). It has no device or network names or addresses,
 //     so it can be pasted into a public issue as is.
 //   - "Export Diagnostics…": a zip on the Desktop with that summary, Blue Bloom's logs (current and previous), the
-//     Bluetooth section of System Information, the last two hours of the macOS Bluetooth daemon's connection log, and of the
+//     Bluetooth section of System Information, the last two hours of the macOS Bluetooth daemon's connection log (with its
+//     link mode, coexistence, controller priority and LE HID lines, see systemLogPredicate), and of the
 //     Bluetooth scans macOS started in that time (radio-activity.log, see radioActivityPredicate). The
 //     daemon's log shows what the headphones themselves answered (connection refusals, macOS's own connection attempts),
 //     which is often the only way to understand headphones the developer doesn't have.
@@ -69,6 +71,12 @@ enum Diagnostics {
         let avrcp = model.remoteVolume >= 0 ? "connected, volume \(model.remoteVolume)/127" : model.remoteControlBlocked ? "refused (software volume)" : "not connected"
         lines.append("AVRCP: \(avrcp)")
         if model.battery >= 0 { lines.append("battery: \(model.battery)%") }
+        // How long the media channel refused data (MediaStreamer blockStats), counted since the current stream started
+        let blocks = model.writeBlockStats
+        if model.isConnected {
+            lines.append("write blocks >= 50/100/200 ms: \(blocks.blocksOver50ms)/\(blocks.blocksOver100ms)/\(blocks.blocksOver200ms), longest \(Int(blocks.maxBlockMs)) ms, refused writes \(blocks.blockedWrites), partial writes \(blocks.partialWrites)")
+            lines.append("media socket: SO_SNDBUF \(blocks.sendBufferBytes), SO_SNDLOWAT \(blocks.sendLowWaterBytes), effective MTU \(model.effectiveMTU)")
+        }
 
         section("Wi-Fi")
         lines += wirelessState()
@@ -80,6 +88,12 @@ enum Diagnostics {
         case .missing: awdlHelper = "not installed"
         }
         lines.append("AWDL helper: \(awdlHelper), pause while streaming: \(settings.pauseAWDLWhileStreaming), currently paused: \(model.awdlSuppressed)")
+
+        // Bluetooth LE mice and keyboards take the radio ahead of the headphones (GitHub issue #18). Counts by kind only
+        section("Bluetooth HID")
+        let census = Snapshot.isActive ? model.hidCensus : A2DPBluetoothHIDCensus()
+        lines.append(A2DPHIDCensusSummary(census))
+        lines.append("coexistence mode: \(Snapshot.isActive ? model.bleHIDCoexistence : A2DPBLEHIDCoexActiveCached()), 2-DH3 packet cap: \(model.shortPacketsActive ? "active" : "inactive"), stutter notice: \(model.coexistenceStutter ? (model.coexistenceNoticeDismissed ? "closed" : "shown") : "not shown")")
 
         section("Headphones")
         let records = model.devices.records.sorted { ($0.value.lastSeen ?? .distantPast) > ($1.value.lastSeen ?? .distantPast) }
@@ -154,9 +168,14 @@ enum Diagnostics {
     // How far back the Bluetooth daemon's log goes in the bundle
     nonisolated private static let systemLogWindow = "2h"
     // The daemon's connection-related categories, without the per-request noise of Blue Bloom's own connection attempts
-    // (dozens of refused requests per second while it grabs a channel)
+    // (dozens of refused requests per second while it grabs a channel). Plus, in any category, the lines that show how the
+    // controller shares the radio (GitHub issue #18): link mode changes (sniff/active, "ModeChange"), Wi-Fi/Bluetooth
+    // coexistence updates ("coexChanged"), the vendor command that raises a link's priority ("WRITE_HI_PRIO_CONN") and the LE
+    // HID high priority handling ("LEHID")
     nonisolated private static let systemLogPredicate = """
-        process == "bluetoothd" AND category IN {"Server.XPC", "Server.L2CAPChannel", "Stack.L2CAP", "Stack.AVDTP", "Server.Core", \
+        (process == "bluetoothd" AND (eventMessage CONTAINS "ModeChange" OR eventMessage CONTAINS "coexChanged" \
+        OR eventMessage CONTAINS "WRITE_HI_PRIO_CONN" OR eventMessage CONTAINS "LEHID")) OR \
+        (process == "bluetoothd" AND category IN {"Server.XPC", "Server.L2CAPChannel", "Stack.L2CAP", "Stack.AVDTP", "Server.Core", \
         "Server.Remote", "Server.A2DP", "CBStackDeviceMonitor", "Server.App", "Server.RFCOMMChannel", "Stack.RFCOMM", "Stack.DEVMGR", \
         "Server.FastConnect", "Server.Handsfree", "Stack.HCI"} AND NOT (eventMessage CONTAINS "could not connect to device" \
         OR eventMessage CONTAINS "trying to connect to device" OR eventMessage CONTAINS "handleOpenL2CAPChannel" \
@@ -164,7 +183,7 @@ enum Diagnostics {
         OR eventMessage CONTAINS "CBMsgIdPeerOpenRFCOMM" OR eventMessage CONTAINS "result: 0x70b" OR eventMessage CONTAINS "result: 0x70c" \
         OR eventMessage CONTAINS "result: 0x76d" OR eventMessage CONTAINS "CBMsgIdRetrieve" OR eventMessage CONTAINS "PairingAgentRetrieve" \
         OR eventMessage CONTAINS "sending sdp data" OR eventMessage CONTAINS "GetPeerState" OR eventMessage CONTAINS "Spatial Mode" \
-        OR eventMessage CONTAINS "BundleID does not exist")
+        OR eventMessage CONTAINS "BundleID does not exist"))
         """
 
     // What macOS does on the Bluetooth radio that takes airtime from the stream (measured 2026-11-04): sharingd scans for nearby

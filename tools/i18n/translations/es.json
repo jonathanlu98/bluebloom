@@ -251,5 +251,12 @@
   "Enjoying Blue Bloom?": "¿Te gusta Blue Bloom?",
   "A star on GitHub helps others find it.": "Una estrella en GitHub ayuda a otros a encontrarlo.",
   "No Thanks": "No, gracias",
-  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom solo se conecta a GitHub para buscar actualizaciones (puede desactivarse en General). No recopila datos; su registro permanece en este Mac."
+  "Blue Bloom only connects to GitHub to check for updates (can be turned off in General settings). It collects no data; its log stays on this Mac.": "Blue Bloom solo se conecta a GitHub para buscar actualizaciones (puede desactivarse en General). No recopila datos; su registro permanece en este Mac.",
+  "A Bluetooth mouse or keyboard is competing with the headphones": "Un ratón o teclado Bluetooth compite con los auriculares",
+  "Bluetooth LE mice and keyboards get the radio ahead of the headphones, and macOS doesn't give Blue Bloom's stream the priority it gives its own audio. Blue Bloom already sends shorter packets where the codec allows and raises the bitrate more slowly. If the sound still breaks up, switch to SBC, which Blue Bloom then sends in short packets that fit between the mouse's and keyboard's turns on the radio, plug in the USB receiver of a mouse or keyboard that has one to keep LDAC, or let macOS play to these headphones for now.": "Los ratones y teclados Bluetooth LE usan la radio antes que los auriculares, y macOS no da a la transmisión de Blue Bloom la prioridad que da a su propio audio. Blue Bloom ya envía paquetes más cortos cuando el códec lo permite y sube la tasa de bits más despacio. Si el sonido sigue cortándose, cambia a SBC, que Blue Bloom envía entonces en paquetes cortos que caben entre los turnos de radio del ratón y el teclado, conecta el receptor USB del ratón o teclado si tiene uno para mantener LDAC, o deja que macOS reproduzca en estos auriculares por ahora.",
+  "Close": "Cerrar",
+  "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": "También ayuda con Wi-Fi de 5 GHz: la detección de AirDrop y AirPlay salta a 2,4 GHz de vez en cuando.",
+  "Hide until Blue Bloom restarts": "Ocultar hasta que Blue Bloom se reinicie",
+  "Use %@ (shorter packets)": "Usar %@ (paquetes más cortos)",
+  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "Cambia estos auriculares a SBC: sus paquetes son lo bastante cortos para caber entre los turnos de radio de un ratón y un teclado Bluetooth, con una tasa de bits más baja que LDAC o aptX HD."
 }

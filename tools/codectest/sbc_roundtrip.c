@@ -434,7 +434,9 @@ int main(void) {
         {"fs-dual-76", kSbcChannelDual, 16, 8, L, 76, 76, 60},
     };
     const int rates[] = {44100, 48000};
-    const size_t mtus[] = {895, 667};
+    // 363: the 2-DH3 cap used while a Bluetooth LE pointer shares the radio (kA2DP2DH3L2CAPMTU, GitHub issue #18): every
+    // configuration still packs whole frames into one 363-byte SDU and decodes bit for bit as at the larger MTUs
+    const size_t mtus[] = {895, 667, 363};
 
     printf("== Frame length formula and parameter checks ==\n");
     test_frame_length();

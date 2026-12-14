@@ -197,6 +197,20 @@
     return _session.droppedSeconds;
 }
 
+- (MediaStreamerBlockStats)writeBlockStats {
+    if (_session) return _session.writeBlockStats;
+    MediaStreamerBlockStats none = { .sendBufferBytes = -1, .sendLowWaterBytes = -1 };
+    return none;
+}
+
+- (BOOL)shortPacketsActive {
+    return _session.shortPacketsActive;
+}
+
+- (uint16_t)effectiveMTU {
+    return _session.effectiveMTU;
+}
+
 - (void)braceFor:(double)seconds {
     [_session braceFor:seconds];
 }

@@ -15,6 +15,16 @@
 // of the virtual device (SystemAudioSource signalsData / dataHandler): the same healthy-link checks with the media thread
 // sleeping between arrivals, far fewer wakeups than the 2 ms grid, the handler installed at start and removed at pause, and
 // streaming going on at the idle limit when the fetch never announces anything.
+// Bluetooth LE mouse and keyboard coexistence (GitHub issue #18): a link with periodic holes where a 7.5 ms mouse and a 15 ms
+// keyboard take the radio (a packet only goes out when its whole airtime fits between two holes, so 2-DH5 packets wait for the
+// long gaps while 2-DH3 packets fit the short ones), head-of-line retransmission stalls of 2-5 ms, and an intermittent load
+// (4 s calm, 1 s burst) under LDAC slow recovery; in simulated time, LDAC slow recovery against the bounce of the normal rules
+// (a burst every 14 s), its 12 s step-up failure window and repeated-drop block; the 2-DH3 packet cap per codec (SBC and aptX
+// capped with whole frames, SBC XQ at 44.1 kHz, aptX HD, LDAC and AAC left alone) with every packet at most 363 bytes, and SBC
+// at 44.1 kHz streaming 251-byte packets under the same holes; SBC switching between 1021 and 363 bytes while streaming (in
+// place, then by a replacement encoder) with the RTP sequence and timestamp continuous and the adaptive bitrate lockout kept;
+// a slow-recovery backoff cut to the normal maximum; and the write block buckets of MediaStreamer blockStats. Slow recovery is
+// off for everything but the coexistence scenarios whatever the host's Wi-Fi band or experiment defaults (SetSlowRecovery).
 // bazel run //tools/codectest:streamer_pacing (or bazel test); exit code is 0 when everything passes.
 // STREAMER_TEST_VERBOSE=1 also prints the engine log; STREAMER_TEST_ONLY=<substring> runs only matching scenarios.
 //
@@ -39,12 +49,15 @@
 #include <unistd.h>
 
 #import "A2DPCodec.h"
+#import "BBExperiments.h"
 #import "BBLog.h"
+#import "Coexistence.h"
 #import "ClassicXPC.h"
 #import "MediaStreamer.h"
 #import "RateConverter.h"
 #import "SystemAudio.h"
 #import "TestSources.h"
+#include "ldac_a2dp.h"
 
 // Private SystemAudioSource methods driven here in place of the virtual device fetch thread
 @interface SystemAudioSource (StreamerPacingTest)
@@ -306,6 +319,12 @@ static BOOL OnMediaThread(void) {
 @interface LinkReader : NSObject
 - (instancetype)initWithFD:(int)fd kbps:(double)kbps;
 - (void)setKbps:(double)kbps;
+// Bluetooth LE HID connection events taking the radio, each [period ms, offset ms, length ms] from the reader's start: a
+// packet goes out only once its whole airtime fits before the next hole (set before start)
+@property (nonatomic, copy) NSArray<NSArray<NSNumber *> *> *holes;
+// Head-of-line retransmissions: this fraction of packets (deterministic) is held another 2-5 ms (set before start)
+@property (nonatomic) double stallFraction;
+@property (nonatomic, readonly) size_t maxPacketBytes;
 // Gaps between packets are measured from this moment on
 - (void)measureFrom:(uint64_t)ticks;
 - (void)start;
@@ -324,6 +343,7 @@ static BOOL OnMediaThread(void) {
     dispatch_semaphore_t _done;
     NSMutableData *_gaps;  // reader thread only until stop
     uint64_t _packets;
+    size_t _maxPacketBytes;
 }
 
 - (instancetype)initWithFD:(int)fd kbps:(double)kbps {
@@ -347,9 +367,31 @@ static BOOL OnMediaThread(void) {
     [_thread start];
 }
 
+// Earliest start at or after t (seconds since epoch) at which airtime seconds fit between the holes
+- (double)freeStartFrom:(double)t airtime:(double)airtime {
+    for (int round = 0; round < 1000; round++) {
+        BOOL moved = NO;
+        for (NSArray<NSNumber *> *hole in _holes) {
+            double period = hole[0].doubleValue / 1000, offset = hole[1].doubleValue / 1000, length = hole[2].doubleValue / 1000;
+            double k = floor((t - offset) / period);
+            for (int i = 0; i <= 1; i++) {
+                double start = offset + (k + i) * period;
+                if (start < t + airtime && t < start + length) {
+                    t = start + length;
+                    moved = YES;
+                }
+            }
+        }
+        if (!moved) return t;
+    }
+    return t;
+}
+
 - (void)run {
     uint8_t buffer[8192];
     uint64_t last = 0;
+    uint64_t epoch = mach_absolute_time();
+    uint32_t random = 0x2545F491;
     while (!atomic_load(&_stop)) {
         // 0 kbps: the link carries nothing (the packet already written waits in the socket)
         if (atomic_load(&_kbps) <= 0) {
@@ -367,8 +409,16 @@ static BOOL OnMediaThread(void) {
         }
         last = now;
         _packets++;
+        _maxPacketBytes = MAX(_maxPacketBytes, (size_t)count);
         // Airtime at the current link throughput; the next packet waits in the socket meanwhile
-        mach_wait_until(now + BBSecondsToTicks((double)count * 8 / (atomic_load(&_kbps) * 1000)));
+        double airtime = (double)count * 8 / (atomic_load(&_kbps) * 1000);
+        double start = Seconds(now - epoch);
+        if (_stallFraction > 0) {
+            random = random * 1664525 + 1013904223;
+            if ((random >> 8) / (double)(1 << 24) < _stallFraction) start += 0.002 + 0.003 * ((random & 0xFF) / 255.0);
+        }
+        if (_holes.count) start = [self freeStartFrom:start airtime:airtime];
+        mach_wait_until(epoch + BBSecondsToTicks(start + airtime));
     }
     dispatch_semaphore_signal(_done);
 }
@@ -395,6 +445,7 @@ static BOOL OnMediaThread(void) {
 }
 
 - (uint64_t)packets { return _packets; }
+- (size_t)maxPacketBytes { return _maxPacketBytes; }
 
 @end
 
@@ -500,7 +551,14 @@ typedef struct {
 
 @end
 
-static id<A2DPEncoder> MakeEncoder(CodecID codecID, double rate, NSString *deviceKey, NSString **error) {
+// The engine's 2-DH3 cap for a codec at the test MTU (A2DPSource encoderMTUForConfiguration: with a Bluetooth LE pointer)
+static uint16_t ShortPacketMTU(CodecID codecID, double rate, CodecOptions *options) {
+    A2DPCodec *codec = [A2DPCodec codecWithID:codecID];
+    CodecConfiguration *configuration = [codec configurationForCapability:codec.fullCapabilityElement sampleRate:rate options:options];
+    return configuration ? [codec shortPacketMTUForOutMTU:kOutMTU configuration:configuration] : kOutMTU;
+}
+
+static id<A2DPEncoder> MakeEncoderAtMTU(CodecID codecID, double rate, NSString *deviceKey, uint16_t mtu, NSString **error) {
     A2DPCodec *codec = [A2DPCodec codecWithID:codecID];
     if (!codec) {
         *error = [NSString stringWithFormat:@"codec %@ is not registered", codecID];
@@ -513,7 +571,11 @@ static id<A2DPEncoder> MakeEncoder(CodecID codecID, double rate, NSString *devic
         *error = [NSString stringWithFormat:@"no %@ configuration at %.0f Hz", codecID, rate];
         return nil;
     }
-    return [codec encoderForConfiguration:configuration outMTU:kOutMTU options:options error:error];
+    return [codec encoderForConfiguration:configuration outMTU:mtu options:options error:error];
+}
+
+static id<A2DPEncoder> MakeEncoder(CodecID codecID, double rate, NSString *deviceKey, NSString **error) {
+    return MakeEncoderAtMTU(codecID, rate, deviceKey, kOutMTU, error);
 }
 
 #pragma mark - Scenarios
@@ -536,6 +598,10 @@ static const int kMaxAttempts = 3;
 @property (nonatomic) BOOL eventDriven;
 @property (nonatomic) BOOL silentFetch;
 @property (nonatomic) BOOL countWakeups;
+// Bluetooth LE coexistence: LinkReader holes and stallFraction, and the encoder at the engine's 2-DH3 cap (shortPackets)
+@property (nonatomic, copy) NSArray<NSArray<NSNumber *> *> *holes;
+@property (nonatomic) double stallFraction;
+@property (nonatomic) BOOL shortPackets;
 @property (nonatomic) int attempt;
 @property (nonatomic, copy) NSArray<NSString *> *history;  // why earlier attempts were discarded
 @property (nonatomic, copy) void (^verify)(Scenario *scenario);  // the checks to run on the results
@@ -565,6 +631,9 @@ static const int kMaxAttempts = 3;
 @property (nonatomic) BOOL handlerRemoved;  // event driven: dataHandler cleared once the streamer paused
 @property (nonatomic, copy) NSData *timeline;  // EncodeSample per encode call
 @property (nonatomic, copy) NSString *encoderFailure;
+@property (nonatomic) uint16_t encoderMTU;
+@property (nonatomic) size_t maxPacketBytes;  // largest packet the link carried
+@property (nonatomic) MediaStreamerBlockStats blockStats;
 // Checks
 @property (nonatomic, readonly) NSMutableArray<NSString *> *lines;
 @property (nonatomic) int failures;
@@ -601,6 +670,9 @@ static const int kMaxAttempts = 3;
     scenario.eventDriven = _eventDriven;
     scenario.silentFetch = _silentFetch;
     scenario.countWakeups = _countWakeups;
+    scenario.holes = _holes;
+    scenario.stallFraction = _stallFraction;
+    scenario.shortPackets = _shortPackets;
     scenario.history = [_history arrayByAddingObject:[NSString stringWithFormat:@"attempt %d discarded: the test machine stalled timers for %.0f ms",
                                                       _attempt, _stallMs]];
     return scenario;
@@ -790,7 +862,8 @@ static const int kMaxAttempts = 3;
     NSString *error = nil;
     // A fresh adaptive bitrate backoff state for every attempt (it is kept per key across encoders)
     NSString *key = [NSString stringWithFormat:@"test/%@/%d", _name, _attempt];
-    id<A2DPEncoder> inner = MakeEncoder(_codec, _rate, key, &error);
+    _encoderMTU = _shortPackets ? ShortPacketMTU(_codec, _rate, [CodecOptions new]) : kOutMTU;
+    id<A2DPEncoder> inner = MakeEncoderAtMTU(_codec, _rate, key, _encoderMTU, &error);
     if (!inner) {
         self.setupError = error ?: @"no encoder";
         close(fds[0]);
@@ -801,6 +874,8 @@ static const int kMaxAttempts = 3;
     _startKbps = encoder->_kbps;
     L2CAPSocket *socket = [[L2CAPSocket alloc] initWithFD:fds[0] outMTU:kOutMTU];
     LinkReader *reader = [[LinkReader alloc] initWithFD:fds[1] kbps:_link.firstObject[1].doubleValue];
+    reader.holes = _holes;
+    reader.stallFraction = _stallFraction;
     [reader start];
 
     SystemAudioSource *capture = nil;
@@ -861,6 +936,7 @@ static const int kMaxAttempts = 3;
     // Read before pausing: frames captured after this and still encoded before the pause only make it look less behind,
     // by at most one chunk
     uint64_t capturedBeforePause = capture.capturedFrames;
+    _blockStats = streamer.blockStats;
     if (counting) {
         _wakeupsPerSecond = (double)(counting.wakeups - wakeupsAtStart) / _elapsed;
         _emptyWakeupsPerSecond = (double)(counting.emptyWakeups - emptyAtStart) / _elapsed;
@@ -881,6 +957,7 @@ static const int kMaxAttempts = 3;
     _timeline = [encoder->_timeline copy];
     _stallMs = MAX(watch.maxStallMs, producer.maxLateMs);
     _maxGapMs = reader.maxGapMs;
+    _maxPacketBytes = reader.maxPacketBytes;
     _p99GapMs = reader.p99GapMs;
     _captureDropped = capture.droppedFrames;
     _chunkEstimate = [capture respondsToSelector:@selector(chunkFrames)] ? capture.chunkFrames : 0;
@@ -903,6 +980,10 @@ static void CheckCommon(Scenario *s) {
     [s note:@"bitrate: %@", s.transitionSummary];
     [s note:@"%llu packets, %.2f s of audio in %.2f s, buffer full %llu, max depth %lu, link gaps max %.1f ms / p99 %.1f ms, longest timer stall %.1f ms",
         s.packets, s.audioSeconds, s.elapsed, s.blocked, (unsigned long)s.maxDepth, s.maxGapMs, s.p99GapMs, s.stallMs];
+    MediaStreamerBlockStats b = s.blockStats;
+    [s note:@"blocked writes %llu (partial %llu), blocks >= 50/100/200 ms: %llu/%llu/%llu, longest %.0f ms, SO_SNDBUF %d, SO_SNDLOWAT %d",
+        b.blockedWrites, b.partialWrites, b.blocksOver50ms, b.blocksOver100ms, b.blocksOver200ms, b.maxBlockMs, b.sendBufferBytes,
+        b.sendLowWaterBytes];
 }
 
 // A healthy link: no false congestion, smooth sending, adaptive bitrate climbs to the top tier and stays there
@@ -1002,6 +1083,13 @@ static void CheckCatchUp(Scenario *s, double holdAt, double releaseAt) {
     [s check:average > 1.08 && average < 1.22 format:@"recovery is sent at about 1.15x real time (average %.2fx)", average];
     [s check:s.behindSeconds <= chunkSeconds + 0.03 format:@"encoding caught up with capture by the end (behind %.0f ms <= %.0f ms)",
         s.behindSeconds * 1000, (chunkSeconds + 0.03) * 1000];
+    // MediaStreamer's block buckets (diagnostics): the 0.3 s stall is one write blocked for 200 ms or more, and the send buffer
+    // sizes read back
+    MediaStreamerBlockStats b = s.blockStats;
+    [s check:b.blocksOver200ms >= 1 && b.maxBlockMs >= 200 && b.maxBlockMs <= (releaseAt - holdAt) * 1000 + 50
+      format:@"the stall counted as a blocked write >= 200 ms (%llu, longest %.0f ms)", b.blocksOver200ms, b.maxBlockMs];
+    [s check:b.sendBufferBytes > 0 && b.sendLowWaterBytes > 0 format:@"send buffer read back: SO_SNDBUF %d, SO_SNDLOWAT %d",
+        b.sendBufferBytes, b.sendLowWaterBytes];
 }
 
 // The link is throttled to about what it carries while AirDrop scans (about 600 kbps): LDAC ABR steps down to a tier that
@@ -1056,6 +1144,45 @@ static void CheckBlocked(Scenario *s, double blockAt, NSUInteger minSilentDrops,
     double lowAt = [s firstTimeFrom:blockAt kbpsAtLeast:0 atMost:lowKbps];
     [s check:lowAt >= 0 && lowAt - blockAt <= 1.0 format:@"stepped down to <= %.0f kbps within 1 s of the link stopping (after %.2f s)",
         lowKbps, lowAt - blockAt];
+}
+
+// Bluetooth LE HID on the radio (GitHub issue #18), with slow recovery on as the engine turns it on with a Bluetooth LE pointer
+// connected: periodic connection events the link cannot use (LinkReader holes) and, for AAC, head-of-line retransmissions.
+// The stream must keep going: no capture dropped, encoding keeping up, packets within the encoder's MTU (the 2-DH3 cap for
+// SBC), and no bitrate drop when the remaining airtime still carries the tier
+static void CheckCoexistence(Scenario *s, uint16_t expectedMTU, BOOL expectNoDrop) {
+    CheckCommon(s);
+    double chunkSeconds = (double)s.chunk / s.rate;
+    [s check:s.encoderMTU == expectedMTU && s.maxPacketBytes > 0 && s.maxPacketBytes <= s.encoderMTU
+      format:@"encoder MTU %u == %u, largest packet on the link %zu B <= %u B", s.encoderMTU, expectedMTU, s.maxPacketBytes, s.encoderMTU];
+    [s check:s.captureDropped == 0 format:@"no capture frames dropped (%llu)", s.captureDropped];
+    [s check:s.behindSeconds <= chunkSeconds + 0.03 format:@"encoding keeps up with capture (behind %.0f ms <= %.0f ms)",
+        s.behindSeconds * 1000, (chunkSeconds + 0.03) * 1000];
+    if (expectNoDrop) {
+        NSUInteger drops = [s dropsFrom:0 to:INFINITY];
+        NSUInteger highDepths = [s depthsFrom:0 to:INFINITY atLeast:3 firstAt:NULL];
+        [s check:drops == 0 && highDepths == 0 format:@"no bitrate drop, no queue depth >= 3 (%lu drops, %lu >= 3)", (unsigned long)drops,
+            (unsigned long)highDepths];
+    }
+    [s check:s.blockStats.blocksOver100ms == 0 format:@"no write blocked for 100 ms or more (%llu, longest %.0f ms)",
+        s.blockStats.blocksOver100ms, s.blockStats.maxBlockMs];
+}
+
+// Intermittent load (GitHub issue #18): the link carries 1500 kbps for 4 s, then only 400 kbps for 1 s, repeatedly. With slow recovery LDAC ABR steps down at the first burst and then stays put: a step-up needs 15 s of
+// empty queue, so it does not climb in every pause and drop again in every burst
+static void CheckIntermittent(Scenario *s, double firstBurstAt, NSUInteger maxUps) {
+    CheckCommon(s);
+    [s check:[s dropsFrom:0 to:firstBurstAt] == 0 format:@"no bitrate drop before the first burst"];
+    double lowAt = [s firstTimeFrom:firstBurstAt kbpsAtLeast:0 atMost:s.startKbps - 1];
+    [s check:lowAt >= 0 && lowAt - firstBurstAt <= 2.0 format:@"stepped down within 2 s of the first burst (after %.2f s)", lowAt - firstBurstAt];
+    NSUInteger ups = 0, drops = 0;
+    for (NSArray<NSNumber *> *t in [s transitionsFrom:firstBurstAt to:INFINITY]) {
+        ups += t[2].doubleValue > t[1].doubleValue;
+        drops += t[2].doubleValue < t[1].doubleValue;
+    }
+    [s check:ups <= maxUps format:@"no bouncing: %lu step-ups (<= %lu) and %lu drops from the first burst on", (unsigned long)ups,
+        (unsigned long)maxUps, (unsigned long)drops];
+    [s check:s.captureDropped == 0 format:@"no capture frames dropped (%llu)", s.captureDropped];
 }
 
 // Checks of the unit tests below; each counts its failures in a local `failures`
@@ -1243,6 +1370,236 @@ static int TestLdacDeadband(void) {
         double back = tickUntil(residue, 990, 40, &lowest);
         EXPECT(back >= 0 && lowest == 660, @"steady depth %lu: climbs back 660 → 990 kbps after the drop (after %.1f s, lowest %.0f)",
                (unsigned long)residue, back, lowest);
+    }
+    return failures;
+}
+
+// LDAC ABR slow recovery (ldac_a2dp_set_slow_recovery, GitHub issue #18), through the ldac_a2dp API in simulated time with
+// 2 ms ticks as the streamer drives it. A Bluetooth LE mouse that rests for 13 s and then moves for 1 s (depth 6) bounces the
+// normal rules 990 ↔ 660 on every movement; slow recovery steps up at most twice in 300 s. After a single 1 s burst it waits
+// 15 s of empty queue before stepping up and is back at 990 within 120 s. A drop 8 s after a step-up (past the normal 3 s,
+// inside the slow 12 s) blocks that tier for 120 s, and so does dropping out of the same tier twice within 60 s
+static int TestLdacSlowRecovery(void) {
+    int failures = 0;
+    printf("ldac-abr-slow-recovery\n");
+    const double dt = 0.002;
+    // A simulated LDAC ABR stream at 48 kHz stereo: ticks, counts tier changes and blocks
+    __block ldac_a2dp *codec = NULL;
+    __block double now = 0;
+    __block int ups = 0, downs = 0, blocks = 0, blockedKbps = 0;
+    __block double blockedSeconds = 0, firstUpAfter = -1;
+    BOOL (^open)(BOOL) = ^BOOL(BOOL slow) {
+        if (codec) ldac_a2dp_close(codec);
+        char error[256] = "";
+        codec = ldac_a2dp_open(48000, kLdacChannelStereo, kLdacQualityABR, kOutMTU - kRTPHeaderBytes, error, sizeof error);
+        now = 0;
+        ups = downs = blocks = blockedKbps = 0;
+        blockedSeconds = 0;
+        if (!codec) {
+            printf("  [FAIL] ldac_a2dp_open: %s\n", error);
+            return NO;
+        }
+        ldac_a2dp_set_slow_recovery(codec, slow);
+        return YES;
+    };
+    int (^tick)(int) = ^int(int depth) {
+        int before = ldac_a2dp_bitrate_kbps(codec);
+        char error[256] = "";
+        if (ldac_a2dp_tick_abr(codec, depth, dt, error, sizeof error) < 0) printf("  [FAIL] ldac_a2dp_tick_abr: %s\n", error);
+        now += dt;
+        int after = ldac_a2dp_bitrate_kbps(codec);
+        if (after > before) {
+            ups++;
+            if (firstUpAfter < 0) firstUpAfter = now;
+        }
+        if (after < before) downs++;
+        int kbps;
+        double seconds;
+        if (ldac_a2dp_take_abr_block(codec, &kbps, &seconds)) {
+            blocks++;
+            blockedKbps = kbps;
+            blockedSeconds = seconds;
+        }
+        return after;
+    };
+    void (^runFor)(int, double) = ^(int depth, double seconds) {
+        double end = now + seconds - dt / 2;
+        while (now < end) tick(depth);  // tick advances now
+    };
+    // Ticks at depth until the bitrate is target or limit seconds pass; returns the time (-1: never)
+    double (^until)(int, int, double) = ^double(int depth, int target, double limit) {
+        double end = now + limit;
+        while (now < end) {
+            if (tick(depth) == target) return now;
+        }
+        return -1;
+    };
+    // Ticks at depth until the bitrate steps down once, then stops
+    void (^dropOnce)(int) = ^(int depth) {
+        int start = ldac_a2dp_bitrate_kbps(codec);
+        for (int i = 0; i < 1000 && tick(depth) >= start; i++) {}
+    };
+
+    // Mouse rests 13 s, moves 1 s (depth 6), for 300 s
+    int bounceUps[2], bounceDowns[2];
+    for (int slow = 0; slow <= 1; slow++) {
+        if (!open(slow)) return failures + 1;
+        for (int cycle = 0; cycle < 21; cycle++) {
+            runFor(0, 13);
+            runFor(6, 1);
+        }
+        bounceUps[slow] = ups;
+        bounceDowns[slow] = downs;
+    }
+    EXPECT(bounceUps[0] >= 10, @"normal rules: rest 13 s / move 1 s bounces (%d step-ups, %d drops in 294 s)", bounceUps[0], bounceDowns[0]);
+    EXPECT(bounceUps[1] <= 2 && bounceDowns[1] <= 3, @"slow recovery: the same pattern steps up at most twice (%d step-ups, %d drops in 294 s)",
+           bounceUps[1], bounceDowns[1]);
+
+    // One 1 s burst at 20 s, after reaching 990
+    double back[2], firstUp[2];
+    for (int slow = 0; slow <= 1; slow++) {
+        if (!open(slow)) return failures + 1;
+        runFor(0, 20);
+        runFor(6, 1);
+        firstUpAfter = -1;
+        back[slow] = until(0, 990, 200);
+        firstUp[slow] = firstUpAfter;
+    }
+    EXPECT(firstUp[1] >= 21 + 15 && back[1] > 0 && back[1] <= 21 + 120,
+           @"slow recovery: first step-up 15 s or more after a 1 s burst ends (at %.1f s, burst ended at 21 s), back at 990 kbps "
+           @"within 120 s (at %.1f s; normal rules: %.1f s)", firstUp[1], back[1], back[0]);
+
+    // A drop 8 s after stepping up to 990
+    int probeBlocks[2], probeKbps[2];
+    double probeSeconds[2];
+    for (int slow = 0; slow <= 1; slow++) {
+        if (!open(slow)) return failures + 1;
+        until(0, 990, 60);
+        runFor(0, 8);
+        dropOnce(3);
+        probeBlocks[slow] = blocks;
+        probeKbps[slow] = blockedKbps;
+        probeSeconds[slow] = blockedSeconds;
+    }
+    EXPECT(probeBlocks[0] == 0, @"normal rules: a drop 8 s after a step-up does not block the tier (%d blocks)", probeBlocks[0]);
+    EXPECT(probeBlocks[1] == 1 && probeKbps[1] == 990 && probeSeconds[1] == 120,
+           @"slow recovery: a drop 8 s after a step-up blocks that tier (%d blocks, %d kbps for %.0f s)", probeBlocks[1], probeKbps[1],
+           probeSeconds[1]);
+
+    // Dropping out of 990 twice, 13 s after each step-up (past the 12 s window)
+    if (open(YES)) {
+        until(0, 990, 60);
+        runFor(0, 20);
+        double firstDrop = now;
+        dropOnce(3);
+        int firstBlocks = blocks;
+        double again = until(0, 990, 80);
+        runFor(0, 13);
+        double gap = now - firstDrop;
+        dropOnce(3);
+        EXPECT(firstBlocks == 0 && again > 0 && gap < 60 && blocks == 1 && blockedKbps == 990 && blockedSeconds == 120,
+               @"slow recovery: dropping out of 990 kbps twice within 60 s blocks it (first drop %d blocks, back after %.1f s, second "
+               @"drop %.1f s after the first: %d blocks, %d kbps for %.0f s)", firstBlocks, again - firstDrop, gap, blocks, blockedKbps,
+               blockedSeconds);
+        EXPECT(ldac_a2dp_slow_recovery(codec) == 1, @"ldac_a2dp_slow_recovery reports it on");
+        ldac_a2dp_set_slow_recovery(codec, 0);
+        EXPECT(ldac_a2dp_slow_recovery(codec) == 0, @"and off again");
+        // A slow-recovery backoff and block (up to 600 s) do not reach into the normal rules (300 s at most): cut when slow
+        // recovery turns off, and when a stored guard is restored
+        ldac_abr_guard stored = { 1, 500, 600, 0 }, guard;  // SQ and up blocked
+        ldac_a2dp_set_slow_recovery(codec, 1);
+        ldac_a2dp_set_abr_guard(codec, &stored);
+        ldac_a2dp_get_abr_guard(codec, &guard);
+        double slowBackoff = guard.backoff, slowRemaining = guard.remaining;
+        ldac_a2dp_set_slow_recovery(codec, 0);
+        ldac_a2dp_get_abr_guard(codec, &guard);
+        double offBackoff = guard.backoff, offRemaining = guard.remaining;
+        ldac_a2dp_set_abr_guard(codec, &stored);
+        ldac_a2dp_get_abr_guard(codec, &guard);
+        // remaining is (clock + seconds) - clock on the ABR clock: equal to within rounding
+        const double eps = 1e-6;
+        EXPECT(slowBackoff == 600 && fabs(slowRemaining - 500) < eps && offBackoff == 300 && fabs(offRemaining - 300) < eps &&
+               guard.backoff == 300 && fabs(guard.remaining - 300) < eps,
+               @"slow recovery backoff / block %.0f / %.0f s (stored 600 / 500) cut to %.0f / %.0f s when it turns off, and a restored "
+               @"one to %.0f / %.0f s", slowBackoff, slowRemaining, offBackoff, offRemaining, guard.backoff, guard.remaining);
+    } else {
+        failures++;
+    }
+    if (codec) ldac_a2dp_close(codec);
+    return failures;
+}
+
+// The 2-DH3 cap (A2DPCodec shortPacketMTUForOutMTU:configuration:, GitHub issue #18): SBC joint stereo high quality and aptX
+// cap to 363 B from the 1021 B link MTU and from the 675 B 2-DH5 cap, never raise a smaller MTU; SBC XQ only where 363 B
+// still carries 256 samples (48 kHz, not 44.1 kHz), aptX HD, LDAC and AAC stay uncapped. Encoders opened at 363 B write
+// packets no larger, with whole frames (SBC: the frame count in the payload header times the frame length; aptX: 90 frames)
+static int TestShortPacketMTU(void) {
+    int failures = 0;
+    printf("short-packet-mtu\n");
+    CodecOptions *hq = [CodecOptions new];
+    CodecOptions *xq = [CodecOptions new];
+    xq.sbcXQ = YES;
+    uint16_t (^capped)(CodecID, double, CodecOptions *, uint16_t) = ^uint16_t(CodecID codecID, double rate, CodecOptions *options, uint16_t mtu) {
+        A2DPCodec *codec = [A2DPCodec codecWithID:codecID];
+        CodecConfiguration *configuration = [codec configurationForCapability:codec.fullCapabilityElement sampleRate:rate options:options];
+        return configuration ? [codec shortPacketMTUForOutMTU:mtu configuration:configuration] : 0;
+    };
+    for (NSNumber *rate in @[@44100, @48000]) {
+        double r = rate.doubleValue;
+        uint16_t a = capped(CodecIDSBC, r, hq, kOutMTU), b = capped(CodecIDSBC, r, hq, kA2DP2DH5L2CAPMTU), c = capped(CodecIDSBC, r, hq, 300);
+        EXPECT(a == 363 && b == 363 && c == 300, @"SBC high quality %.1f kHz: 1021 → %u, 675 → %u, 300 → %u", r / 1000, a, b, c);
+        uint16_t x = capped(CodecIDSBC, r, xq, kOutMTU);
+        uint16_t expected = r == 48000 ? 363 : kOutMTU;
+        EXPECT(x == expected, @"SBC XQ %.1f kHz: 1021 → %u (expected %u)", r / 1000, x, expected);
+        uint16_t aptx = capped(CodecIDAptX, r, hq, kOutMTU), hd = capped(CodecIDAptXHD, r, hq, kOutMTU);
+        EXPECT(aptx == 363 && hd == kOutMTU, @"aptX %.1f kHz: 1021 → %u; aptX HD: 1021 → %u", r / 1000, aptx, hd);
+        uint16_t ldac = capped(CodecIDLDAC, r, hq, kOutMTU), aac = capped(CodecIDAAC, r, hq, kOutMTU);
+        EXPECT(ldac == kOutMTU && aac == kOutMTU, @"LDAC and AAC %.1f kHz stay uncapped: 1021 → %u, %u", r / 1000, ldac, aac);
+    }
+
+    // Packets from encoders opened at 363 B (silence: the frame size does not depend on the signal)
+    struct { CodecID codec; double rate; CodecOptions *options; } cases[] = {
+        { CodecIDSBC, 44100, hq }, { CodecIDSBC, 48000, hq }, { CodecIDSBC, 48000, xq }, { CodecIDAptX, 48000, hq },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        @autoreleasepool {
+            A2DPCodec *codec = [A2DPCodec codecWithID:cases[i].codec];
+            CodecConfiguration *configuration = [codec configurationForCapability:codec.fullCapabilityElement sampleRate:cases[i].rate
+                                                                          options:cases[i].options];
+            NSString *error = nil;
+            id<A2DPEncoder> encoder = configuration ? [codec encoderForConfiguration:configuration outMTU:kA2DP2DH3L2CAPMTU
+                                                                             options:cases[i].options error:&error] : nil;
+            NSString *label = [NSString stringWithFormat:@"%@%@ %.1f kHz at 363 B", cases[i].codec,
+                               cases[i].options == xq ? @" XQ" : @"", cases[i].rate / 1000];
+            if (!encoder) {
+                EXPECT(NO, @"%@: encoder opens (%@)", label, error ?: @"no configuration");
+                continue;
+            }
+            size_t frames = encoder.framesPerCall;
+            NSMutableData *pcm = [NSMutableData dataWithLength:frames * 2 * 4];
+            size_t largest = 0, smallest = SIZE_MAX, packets = 0;
+            BOOL whole = YES;
+            for (int call = 0; call < 50; call++) {
+                for (NSData *packet in [encoder encode:pcm.bytes error:&error]) {
+                    packets++;
+                    largest = MAX(largest, packet.length);
+                    smallest = MIN(smallest, packet.length);
+                    if ([cases[i].codec isEqualToString:CodecIDSBC]) {
+                        // RTP header, payload header (frame count in the low 4 bits), then that many equal frames
+                        const uint8_t *bytes = packet.bytes;
+                        size_t count = packet.length > kRTPHeaderBytes ? bytes[kRTPHeaderBytes] & 0x0F : 0;
+                        size_t body = packet.length - kRTPHeaderBytes - 1;
+                        whole = whole && count > 0 && body % count == 0;
+                    } else {
+                        whole = whole && packet.length % 4 == 0;
+                    }
+                }
+            }
+            EXPECT(packets > 0 && largest <= kA2DP2DH3L2CAPMTU && whole && frames >= kA2DPShortPacketMinSamples,
+                   @"%@: %zu packets of %zu-%zu B, whole frames %@, %zu samples per packet (%.2f ms)%@", label, packets,
+                   smallest == SIZE_MAX ? 0 : smallest, largest, whole ? @"yes" : @"NO", frames, frames * 1000.0 / cases[i].rate,
+                   error ? [@", error: " stringByAppendingString:error] : @"");
+        }
     }
     return failures;
 }
@@ -1666,6 +2023,191 @@ static int TestPartialWrite(void) {
     return failures;
 }
 
+#pragma mark - SBC outgoing MTU change while streaming
+
+// Wraps a real encoder and logs every packet it puts out (RTP sequence number and timestamp, length, samples per packet at
+// the time) into an array shared with the wrapper of a replacement encoder. Written on the media thread, read after pause
+@interface PacketLogEncoder : NSObject <A2DPEncoder>
+- (instancetype)initWithEncoder:(id<A2DPEncoder>)inner log:(NSMutableArray<NSArray<NSNumber *> *> *)log;
+@end
+
+@implementation PacketLogEncoder {
+    id<A2DPEncoder> _inner;
+    NSMutableArray<NSArray<NSNumber *> *> *_log;
+}
+
+- (instancetype)initWithEncoder:(id<A2DPEncoder>)inner log:(NSMutableArray<NSArray<NSNumber *> *> *)log {
+    if ((self = [super init])) {
+        _inner = inner;
+        _log = log;
+    }
+    return self;
+}
+
+- (size_t)framesPerCall { return _inner.framesPerCall; }
+- (double)bitrateKbps { return _inner.bitrateKbps; }
+
+- (NSArray<NSData *> *)encode:(const uint8_t *)pcm error:(NSString **)error {
+    size_t samples = _inner.framesPerCall;
+    NSArray<NSData *> *packets = [_inner encode:pcm error:error];
+    for (NSData *packet in packets) {
+        const uint8_t *p = packet.bytes;
+        if (packet.length < kRTPHeaderBytes) continue;
+        uint16_t sequence = (uint16_t)(p[2] << 8 | p[3]);
+        uint32_t timestamp = (uint32_t)p[4] << 24 | (uint32_t)p[5] << 16 | (uint32_t)p[6] << 8 | p[7];
+        [_log addObject:@[@(sequence), @(timestamp), @(packet.length), @(samples)]];
+    }
+    return packets;
+}
+
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [_inner respondsToSelector:selector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)selector {
+    return [_inner respondsToSelector:selector] ? _inner : nil;
+}
+
+@end
+
+// SBC (GitHub issue #18, the 2-DH3 cap switching on and off while streaming): with the adaptive bitrate locked out of a tier
+// (a step-up that failed within 3 s), the stream's outgoing MTU goes 1021 → 363 → 1021 B in place (MediaStreamer
+// applyOutMTU:), then the encoder is replaced by a new one at 363 B (replaceEncoderWith:, the path when applying in place
+// fails). Every packet continues the RTP sequence by 1 and the timestamp by the previous packet's samples; packets at 363 B
+// are at most 363 bytes; the tier and its lockout survive both (the replacement starts at the locked tier, stays there while
+// the lockout runs and climbs once it ends). A replacement that fails to open gives the old encoder its handle back
+static int TestSbcMTUSwitch(void) {
+    int failures = 0;
+    printf("sbc-mtu-switch\n");
+    A2DPCodec *codec = [A2DPCodec codecWithID:CodecIDSBC];
+    CodecOptions *options = [CodecOptions new];
+    options.deviceAddress = @"unit/sbc-mtu-switch";
+    CodecConfiguration *configuration = [codec configurationForCapability:codec.fullCapabilityElement sampleRate:48000 options:options];
+    NSString *error = nil;
+    id<A2DPEncoder> first = configuration ? [codec encoderForConfiguration:configuration outMTU:kOutMTU options:options error:&error] : nil;
+    if (!first || ![first respondsToSelector:@selector(tickAdaptiveBitrate:queueDepth:)] || ![first respondsToSelector:@selector(applyOutMTU:)]) {
+        EXPECT(NO, @"adaptive SBC encoder with tickAdaptiveBitrate: and applyOutMTU: (%@)", error ?: @"missing");
+        return failures;
+    }
+    EXPECT([first respondsToSelector:@selector(setRtpSequence:)] && [first respondsToSelector:@selector(rtpTimestamp)],
+           @"SBC encoder carries its RTP sequence number and timestamp over to a replacement (rtpSequence / rtpTimestamp)");
+    const double dt = 0.002;
+    void (^tick)(id<A2DPEncoder>, NSUInteger, double) = ^(id<A2DPEncoder> encoder, NSUInteger depth, double seconds) {
+        for (double t = 0; t < seconds - dt / 2; t += dt) [encoder tickAdaptiveBitrate:dt queueDepth:depth];
+    };
+    // Tier 0 → two tiers down → one back up after 8 s calm → down again within 3 s: that tier is locked out for 30 s
+    double top = first.bitrateKbps;
+    tick(first, 0, 0.6);
+    tick(first, 6, dt);
+    double low = first.bitrateKbps;
+    tick(first, 0, 8.2);
+    double probe = first.bitrateKbps;
+    tick(first, 3, dt);
+    double locked = first.bitrateKbps;
+    EXPECT(low < probe && probe < top && locked == low, @"lockout set up: %.0f → %.0f → %.0f (step-up) → %.0f kbps (failed)", top, low,
+           probe, locked);
+
+    NSMutableArray<NSArray<NSNumber *> *> *log = [NSMutableArray array];
+    NSMutableArray<NSArray<NSNumber *> *> *switches = [NSMutableArray array];  // [packet index, MTU, applied in place or replaced]
+    __block id<A2DPEncoder> second = nil;
+    __block double secondStartKbps = 0;
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        EXPECT(NO, @"socketpair (errno %d)", errno);
+        return failures;
+    }
+    L2CAPSocket *socket = [[L2CAPSocket alloc] initWithFD:fds[0] outMTU:kOutMTU];
+    LinkReader *reader = [[LinkReader alloc] initWithFD:fds[1] kbps:kHealthyKbps];
+    [reader start];
+    __block _Atomic int finished = 0;
+    BOOL inPlace363 = NO, inPlace1021 = NO, replaced = NO;
+    @autoreleasepool {
+        ToneSource *source = [[ToneSource alloc] initWithRate:48000 seconds:3.2];
+        MediaStreamer *streamer = [[MediaStreamer alloc] initWithSocket:socket rate:48000 source:source
+                                                                encoder:[[PacketLogEncoder alloc] initWithEncoder:first log:log]
+                                                                  label:@"sbc-mtu-switch"];
+        streamer.finishedHandler = ^{ atomic_store(&finished, 1); };
+        [streamer start];
+        uint64_t origin = mach_absolute_time();
+        SpinUntil(0.8, ^BOOL { return NO; });
+        inPlace363 = [streamer applyOutMTU:kA2DP2DH3L2CAPMTU];
+        [switches addObject:@[@(log.count), @(kA2DP2DH3L2CAPMTU)]];
+        SpinUntil(1.6 - SecondsSince(origin), ^BOOL { return NO; });
+        inPlace1021 = [streamer applyOutMTU:kOutMTU];
+        [switches addObject:@[@(log.count), @(kOutMTU)]];
+        SpinUntil(2.4 - SecondsSince(origin), ^BOOL { return NO; });
+        replaced = [streamer replaceEncoderWith:^id<A2DPEncoder> {
+            NSString *message = nil;
+            second = [codec encoderForConfiguration:configuration outMTU:kA2DP2DH3L2CAPMTU options:options error:&message];
+            secondStartKbps = second.bitrateKbps;
+            return second ? [[PacketLogEncoder alloc] initWithEncoder:second log:log] : nil;
+        }];
+        [switches addObject:@[@(log.count), @(kA2DP2DH3L2CAPMTU)]];
+        BOOL done = SpinUntil(3.0, ^BOOL { return atomic_load(&finished) != 0; });
+        [streamer pause];
+        EXPECT(done, @"the 3.2 s file finished streaming");
+    }
+    [reader stop];
+    [socket close];
+    close(fds[1]);
+    EXPECT(inPlace363 && inPlace1021 && replaced, @"MTU 1021 → 363 → 1021 applied in place (%s, %s), then replaced by a new encoder at 363 (%s)",
+           inPlace363 ? "yes" : "no", inPlace1021 ? "yes" : "no", replaced ? "yes" : "no");
+
+    // The log is read here, after pause joined the media thread; the switch indexes were taken while it ran, so a packet or two
+    // either side of each may be from the other phase: the checks use the packets well inside each phase
+    NSUInteger breaks = 0, phaseOver[4] = {0}, phaseCount[4] = {0};
+    size_t phaseSamples[4] = {0};
+    for (NSUInteger i = 0; i < log.count; i++) {
+        if (i > 0) {
+            uint16_t expectedSequence = (uint16_t)(log[i - 1][0].unsignedIntValue + 1);
+            uint32_t expectedTimestamp = log[i - 1][1].unsignedIntValue + (uint32_t)log[i - 1][3].unsignedLongValue;
+            if (log[i][0].unsignedIntValue != expectedSequence || log[i][1].unsignedIntValue != expectedTimestamp) breaks++;
+        }
+        int phase = 0;
+        for (NSUInteger k = 0; k < switches.count; k++) {
+            if (i >= switches[k][0].unsignedIntegerValue + 2) phase = (int)k + 1;
+        }
+        BOOL nearSwitch = NO;
+        for (NSArray<NSNumber *> *sw in switches) {
+            NSUInteger at = sw[0].unsignedIntegerValue;
+            if (i + 2 >= at && i <= at + 2) nearSwitch = YES;
+        }
+        if (nearSwitch) continue;
+        uint16_t mtu = phase == 0 || phase == 2 ? kOutMTU : kA2DP2DH3L2CAPMTU;
+        phaseCount[phase]++;
+        phaseSamples[phase] = log[i][3].unsignedLongValue;
+        if (log[i][2].unsignedIntegerValue > mtu) phaseOver[phase]++;
+    }
+    EXPECT(log.count > 100 && breaks == 0, @"%lu packets, RTP sequence +1 and timestamp + samples of the previous packet throughout "
+           @"(%lu breaks)", (unsigned long)log.count, (unsigned long)breaks);
+    EXPECT(phaseCount[0] && phaseCount[1] && phaseCount[2] && phaseCount[3] && phaseSamples[1] < phaseSamples[0] &&
+           phaseSamples[3] == phaseSamples[1] && phaseSamples[2] == phaseSamples[0] && !phaseOver[0] && !phaseOver[1] && !phaseOver[2] &&
+           !phaseOver[3],
+           @"samples per packet %zu at 1021 B, %zu at 363 B, %zu back at 1021 B, %zu after the replacement at 363 B; packets over the "
+           @"MTU: %lu/%lu/%lu/%lu", phaseSamples[0], phaseSamples[1], phaseSamples[2], phaseSamples[3], (unsigned long)phaseOver[0],
+           (unsigned long)phaseOver[1], (unsigned long)phaseOver[2], (unsigned long)phaseOver[3]);
+    EXPECT(second && secondStartKbps == locked, @"the replacement starts at the locked tier (%.0f kbps, top %.0f)", secondStartKbps, top);
+    if (second) {
+        // About 3 s of the 30 s lockout went by while streaming
+        tick(second, 0, 15);
+        double held = second.bitrateKbps;
+        tick(second, 0, 25);
+        double climbed = second.bitrateKbps;
+        EXPECT(held == locked && climbed > locked, @"the lockout carried over: %.0f kbps after 15 s without backlog, %.0f kbps once it ended",
+               held, climbed);
+        // A replacement that cannot open (no room after the RTP header) gives the current encoder its handle back
+        NSString *message = nil;
+        id<A2DPEncoder> broken = [codec encoderForConfiguration:configuration outMTU:kRTPHeaderBytes options:options error:&message];
+        NSMutableData *pcm = [NSMutableData dataWithLength:second.framesPerCall * 8];
+        NSString *encodeError = nil;
+        NSArray<NSData *> *packets = [second encode:pcm.bytes error:&encodeError];
+        EXPECT(!broken && message.length > 0 && packets.count == 1,
+               @"a replacement that fails to open (%@) leaves the current encoder working (%lu packet%@)", message ?: @"no error",
+               (unsigned long)packets.count, encodeError ? [@", " stringByAppendingString:encodeError] : @"");
+    }
+    return failures;
+}
+
 #undef EXPECT
 
 // STREAMER_TEST_ONLY=<substring> runs only the scenarios whose name contains it
@@ -1717,15 +2259,35 @@ static int Report(Scenario *s) {
     return s.failures;
 }
 
+// Adaptive bitrate recovery as a test needs it, whatever the host: A2DPSlowRecoveryCached() is on with the slow-abr experiment
+// (which the host's defaults may have on), Wi-Fi on 2.4 GHz or a Bluetooth LE pointer. This test never queries Wi-Fi or runs
+// a HID census, so those two caches must read NO (A2DPWiFiOn24GHzCached never queries CoreWLAN itself); the experiment is
+// set as wanted. Everything but the coexistence group runs with slow recovery off (the climb to 990 kbps within 5 s and the
+// congestion recovery times assume the normal rules); the coexistence group runs with it on, as with a Bluetooth LE pointer
+// connected. Returns the failures (an unclean environment counts as one)
+static int SetSlowRecovery(BOOL on) {
+    [BBExperiments shared].slowABR = on;
+    BOOL wifi = A2DPWiFiOn24GHzCached(), pointer = A2DPBLEHIDCoexActiveCached(), slow = A2DPSlowRecoveryCached();
+    BOOL ok = !wifi && !pointer && slow == on;
+    printf("  [%s] test environment: slow recovery %s (2.4 GHz Wi-Fi cache %s, Bluetooth LE pointer cache %s, slow recovery %s)\n",
+           ok ? "PASS" : "FAIL", on ? "on" : "off", wifi ? "YES" : "NO", pointer ? "YES" : "NO", slow ? "on" : "off");
+    return ok ? 0 : 1;
+}
+
 int main(void) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0);
         InstallLogSink();
         uint64_t began = mach_absolute_time();
         int failures = 0;
+        // The experiment's stored value, put back at the end
+        id storedSlowABR = [[NSUserDefaults standardUserDefaults] objectForKey:BBExperimentSlowABRKey];
+        printf("environment\n");
+        failures += SetSlowRecovery(NO);
         if (!getenv("STREAMER_TEST_ONLY")) {
             failures += TestChunkEstimator() + TestOverflowTrim() + TestUpsampledChunks() + TestWallClockAbr() + TestLdacDeadband() +
-                        TestMediaThreadLifecycle() + TestPutS24BitExact() + TestPartialWrite();
+                        TestLdacSlowRecovery() + TestShortPacketMTU() + TestMediaThreadLifecycle() + TestPutS24BitExact() + TestPartialWrite() +
+                        TestSbcMTUSwitch();
         }
 
         NSArray *healthy = @[@[@0, @(kHealthyKbps)]];
@@ -1823,15 +2385,75 @@ int main(void) {
         throttled.stallLimitMs = 25;
         NSArray<Scenario *> *group2 = @[ldac, sbc, file, catchUp, throttled];
 
-        for (NSArray<Scenario *> *group in @[group1, group2]) {
-            printf("Running %s scenarios (%.1f s)...\n", group == group1 ? "healthy-link and blocked-link" : "congestion, catch-up and file playback",
+        // Bluetooth LE HID coexistence (GitHub issue #18), with slow recovery on as with a Bluetooth LE pointer connected. A
+        // mouse polled every 7.5 ms, each connection event taking 1.25 ms of the radio, leaves 6.25 ms gaps: one LDAC packet
+        // at the link MTU (about 670 B, 3.6 ms here) per gap, enough for 660 kbps. A keyboard polled every 15 ms in between
+        // leaves 2.5 ms gaps every other period, too short for such a packet (the link then carries about 360 kbps of LDAC);
+        // SBC at the 2-DH3 cap (358 B, 1.9 ms) still fits them (one SBC encoder at a time, so only one SBC scenario here)
+        NSArray *mouseHole = @[@7.5, @0, @1.25], *keyboardHole = @[@15, @3.75, @1.25];
+        const double coexSeconds = 12;
+        Scenario *ldacMouse = [Scenario capture:@"ldac-48k-2400-ble-mouse" codec:CodecIDLDAC rate:48000 chunk:2400 seconds:coexSeconds link:healthy];
+        ldacMouse.holes = @[mouseHole];
+        ldacMouse.verify = ^(Scenario *s) { CheckCoexistence(s, kOutMTU, YES); };
+        ldacMouse.stallLimitMs = 25;
+        Scenario *sbcShort = [Scenario capture:@"sbc-48k-2400-ble-hid-2dh3" codec:CodecIDSBC rate:48000 chunk:2400 seconds:coexSeconds link:healthy];
+        sbcShort.holes = @[mouseHole, keyboardHole];
+        sbcShort.shortPackets = YES;
+        sbcShort.verify = ^(Scenario *s) { CheckCoexistence(s, kA2DP2DH3L2CAPMTU, YES); };
+        sbcShort.stallLimitMs = 25;
+        // Head-of-line: a quarter of the packets held another 2-5 ms (retransmissions), on top of the mouse
+        Scenario *aacHol = [Scenario capture:@"aac-48k-2400-ble-hid-hol" codec:CodecIDAAC rate:48000 chunk:2400 seconds:coexSeconds link:healthy];
+        aacHol.holes = @[mouseHole];
+        aacHol.stallFraction = 0.25;
+        aacHol.verify = ^(Scenario *s) { CheckCoexistence(s, kOutMTU, YES); };
+        aacHol.stallLimitMs = 25;
+        // Intermittent: 4 s at 1500 kbps, then 1 s at 400 kbps (below 660, above the lowest tier), from 8 s on
+        const double burstEvery = 5, firstBurst = 8;
+        NSMutableArray *intermittentLink = [@[@[@0, @(kHealthyKbps)]] mutableCopy];
+        for (double t = firstBurst; t < 38; t += burstEvery) {
+            [intermittentLink addObject:@[@(t), @400]];
+            [intermittentLink addObject:@[@(t + 1), @(kHealthyKbps)]];
+        }
+        Scenario *intermittent = [Scenario capture:@"ldac-48k-2400-intermittent" codec:CodecIDLDAC rate:48000 chunk:2400 seconds:38
+                                              link:intermittentLink];
+        intermittent.verify = ^(Scenario *s) { CheckIntermittent(s, firstBurst, 1); };
+        intermittent.stallLimitMs = 25;
+        NSArray<Scenario *> *group3 = @[ldacMouse, sbcShort, aacHol, intermittent];
+        // SBC at 44.1 kHz (joint stereo, bitpool 53): 2 frames of 119 B, 256 samples, a 251 B packet at the 2-DH3 cap, the
+        // smallest packets the cap allows (kA2DPShortPacketMinSamples); the same mouse and keyboard. A group of its own: only
+        // one SBC encoder at a time
+        Scenario *sbc44Short = [Scenario capture:@"sbc-44k-2400-ble-hid-2dh3" codec:CodecIDSBC rate:44100 chunk:2400 seconds:coexSeconds
+                                            link:healthy];
+        sbc44Short.holes = @[mouseHole, keyboardHole];
+        sbc44Short.shortPackets = YES;
+        sbc44Short.verify = ^(Scenario *s) {
+            CheckCoexistence(s, kA2DP2DH3L2CAPMTU, YES);
+            [s check:s.maxPacketBytes == 251 format:@"packets of 2 frames, 251 B (largest %zu B)", s.maxPacketBytes];
+        };
+        sbc44Short.stallLimitMs = 25;
+        NSArray<Scenario *> *group4 = @[sbc44Short];
+
+        for (NSArray<Scenario *> *group in @[group1, group2, group3, group4]) {
+            BOOL coexistence = group == group3 || group == group4;
+            printf("Running %s scenarios (%.1f s)...\n",
+                   group == group1 ? "healthy-link and blocked-link" : group == group2 ? "congestion, catch-up and file playback"
+                                                                                       : "Bluetooth LE HID coexistence (slow recovery)",
                    [[group valueForKeyPath:@"@max.seconds"] doubleValue]);
-            for (Scenario *s in RunScenarios(group)) {
+            // Slow recovery off for the first two groups, on for the coexistence groups (SetSlowRecovery), for BitrateAdapter
+            // and LDAC alike
+            failures += SetSlowRecovery(coexistence);
+            NSArray<Scenario *> *results = RunScenarios(group);
+            for (Scenario *s in results) {
                 if (!s.setupError) s.verify(s);
                 failures += Report(s);
             }
         }
 
+        if (storedSlowABR) {
+            [[NSUserDefaults standardUserDefaults] setObject:storedSlowABR forKey:BBExperimentSlowABRKey];
+        } else {
+            [[NSUserDefaults standardUserDefaults] removeObjectForKey:BBExperimentSlowABRKey];
+        }
         printf("%s: %d failure%s, %.1f s\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s",
                Seconds(mach_absolute_time() - began));
         BBLogSetSink(nil);
