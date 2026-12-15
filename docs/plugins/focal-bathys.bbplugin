@@ -1,0 +1,533 @@
+{
+  "format": 3,
+  "requires": [
+    "controls",
+    "frames",
+    "choice",
+    "toggle",
+    "slider",
+    "action",
+    "query",
+    "nack",
+    "checksum.xor8"
+  ],
+  "minAppVersion": "1.2.0",
+  "id": "app.bluebloom.focal-bathys",
+  "version": "1.0.0",
+  "name": {
+    "en": "Focal Bathys: ANC, Logo LED & 5-Band EQ",
+    "zh-Hans": "Focal Bathys：降噪、Logo 灯光与 5 段均衡器",
+    "zh-Hant": "Focal Bathys：降噪、Logo 燈光與 5 段等化器",
+    "ja": "Focal Bathys：ANC・ロゴLED・5バンドEQ",
+    "ko": "Focal Bathys: ANC, 로고 LED 및 5밴드 EQ",
+    "de": "Focal Bathys: ANC, Logo-LED & 5-Band-EQ",
+    "fr": "Focal Bathys : ANC, LED du logo et égaliseur 5 bandes",
+    "es": "Focal Bathys: ANC, LED del logotipo y ecualizador de 5 bandas"
+  },
+  "description": {
+    "en": "Controls Focal Bathys active noise cancelling (Silent / Soft / Transparency; Bathys firmware has no user-facing ANC Off mode), earcup logo backlight (Off / Dim / Bright), and 5-band custom User EQ over Qualcomm GAIA v2 RFCOMM SPP. Commands extracted from Bathys firmware; live device verification pending.",
+    "zh-Hans": "通过高通 GAIA v2 RFCOMM SPP 控制 Focal Bathys 主动降噪（静谧 / 柔和 / 通透；固件无用户级关闭降噪模式）、耳罩 Logo 背光（关 / 微亮 / 高亮）与 5 段自定义均衡器。协议从 Bathys 固件逆向提取，尚待真机实测验证。",
+    "zh-Hant": "透過高通 GAIA v2 RFCOMM SPP 控制 Focal Bathys 主動降噪（靜謐 / 柔和 / 通透；韌體未提供使用者關閉降噪模式）、耳罩 Logo 背光（關閉 / 微亮 / 高亮）與 5 段自訂等化器。通訊協定自 Bathys 韌體提取，尚待實機驗證。",
+    "ja": "Qualcomm GAIA v2 RFCOMM SPP 経由で Focal Bathys のアクティブノイズキャンセリング（Silent / Soft / 外部音取り込み、ファームウェアにユーザー向け ANC オフなし）、イヤーカップのロゴバックライト（オフ / 弱 / 強）、5 バンドカスタム EQ を制御します。コマンドは Bathys ファームウェアから抽出しており、実機確認は進行中です。",
+    "ko": "Qualcomm GAIA v2 RFCOMM SPP를 통해 Focal Bathys의 액티브 노이즈 캔슬링(Silent / Soft / 주변음 허용; 펌웨어에 사용자용 ANC 끄기 모드 없음), 이어컵 로고 백라이트(끄기 / 어둡게 / 밝게), 5밴드 사용자 지정 EQ를 제어합니다. 명령은 Bathys 펌웨어에서 추출되었으며 실기기 검증 대기 중입니다.",
+    "de": "Steuert die aktive Geräuschunterdrückung des Focal Bathys (Silent / Soft / Transparenz; die Firmware bietet keinen ANC-Aus-Modus), die Logo-Beleuchtung an den Hörmuscheln (Aus / Gedimmt / Hell) sowie den benutzerdefinierten 5-Band-EQ über Qualcomm GAIA v2 RFCOMM SPP. Befehle wurden aus der Bathys-Firmware extrahiert; Prüfung am Gerät steht aus.",
+    "fr": "Contrôle la réduction active du bruit du Focal Bathys (Silent / Soft / Transparence ; le firmware ne propose pas de mode ANC désactivé), le rétroéclairage du logo sur les coques (Désactivé / Faible / Fort) et l’égaliseur personnalisé 5 bandes via Qualcomm GAIA v2 RFCOMM SPP. Commandes extraites du firmware Bathys ; vérification sur appareil en attente.",
+    "es": "Controla la cancelación activa de ruido del Focal Bathys (Silent / Soft / Transparencia; el firmware no incluye modo ANC desactivado), la retroiluminación del logotipo en los auriculares (Desactivado / Tenue / Brillante) y el ecualizador personalizado de 5 bandas mediante Qualcomm GAIA v2 RFCOMM SPP. Comandos extraídos del firmware de Bathys; verificación en dispositivo pendiente."
+  },
+  "author": "Blue Bloom",
+  "match": [
+    { "name": "*Bathys*" }
+  ],
+  "transport": {
+    "type": "rfcomm",
+    "service": "spp"
+  },
+  "frames": {
+    "gaia": {
+      "layout": "FF 01 01 {len:u8} 00 0A {body} {crc:xor8}",
+      "len": { "covers": "body", "adjust": -2 },
+      "crc": { "from": 0 }
+    }
+  },
+  "controls": [
+    {
+      "id": "anc-mode",
+      "type": "choice",
+      "provides": "focal.bathys.anc-mode",
+      "icon": "ear.and.waveform",
+      "name": {
+        "en": "Noise Control",
+        "zh-Hans": "降噪模式",
+        "zh-Hant": "降噪模式",
+        "ja": "ノイズコントロール",
+        "ko": "노이즈 제어",
+        "de": "Geräuschkontrolle",
+        "fr": "Contrôle du bruit",
+        "es": "Control de ruido"
+      },
+      "options": [
+        {
+          "value": "anc",
+          "label": {
+            "en": "Noise Cancelling",
+            "zh-Hans": "主动降噪",
+            "zh-Hant": "主動降噪",
+            "ja": "ノイズキャンセリング",
+            "ko": "노이즈 캔슬링",
+            "de": "Geräuschunterdrückung",
+            "fr": "Réduction du bruit",
+            "es": "Cancelación de ruido"
+          },
+          "bytes": "01"
+        },
+        {
+          "value": "transparency",
+          "label": {
+            "en": "Transparency",
+            "zh-Hans": "通透模式",
+            "zh-Hant": "通透模式",
+            "ja": "外部音取り込み",
+            "ko": "주변음 허용",
+            "de": "Transparenz",
+            "fr": "Transparence",
+            "es": "Transparencia"
+          },
+          "bytes": "00"
+        }
+      ],
+      "set": {
+        "frame": "gaia",
+        "body": "50 06 {bytes}",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A D0 06 00 *",
+          "nack": "FF 01 ?? 01 00 0A D0 06 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "50 07",
+        "reply": {
+          "match": "FF 01 ?? 02 00 0A D0 07 00 ??",
+          "nack": "FF 01 ?? 01 00 0A D0 07 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "anc-level",
+      "type": "choice",
+      "provides": "focal.bathys.anc-level",
+      "icon": "waveform.badge.minus",
+      "name": {
+        "en": "ANC Strength",
+        "zh-Hans": "降噪强度",
+        "zh-Hant": "降噪強度",
+        "ja": "ANC 強度",
+        "ko": "ANC 강도",
+        "de": "ANC-Stärke",
+        "fr": "Intensité ANC",
+        "es": "Intensidad ANC"
+      },
+      "options": [
+        {
+          "value": "silent",
+          "label": {
+            "en": "Silent",
+            "zh-Hans": "静谧 (Silent)",
+            "zh-Hant": "靜謐 (Silent)",
+            "ja": "サイレント (Silent)",
+            "ko": "강력 (Silent)",
+            "de": "Silent",
+            "fr": "Silent",
+            "es": "Silent"
+          },
+          "bytes": "01"
+        },
+        {
+          "value": "soft",
+          "label": {
+            "en": "Soft",
+            "zh-Hans": "柔和 (Soft)",
+            "zh-Hant": "柔和 (Soft)",
+            "ja": "ソフト (Soft)",
+            "ko": "부드러움 (Soft)",
+            "de": "Soft",
+            "fr": "Soft",
+            "es": "Soft"
+          },
+          "bytes": "02"
+        }
+      ],
+      "set": {
+        "frame": "gaia",
+        "body": "50 08 {bytes}",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A D0 08 00 *",
+          "nack": "FF 01 ?? 01 00 0A D0 08 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "50 09",
+        "reply": {
+          "match": "FF 01 ?? 02 00 0A D0 09 00 ??",
+          "nack": "FF 01 ?? 01 00 0A D0 09 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "onConnect": "query",
+      "refreshControls": ["anc-mode"]
+    },
+    {
+      "id": "logo-led",
+      "type": "choice",
+      "provides": "focal.bathys.logo-led",
+      "icon": "lightbulb",
+      "name": {
+        "en": "Logo Backlight",
+        "zh-Hans": "Logo 背光",
+        "zh-Hant": "Logo 背光",
+        "ja": "ロゴバックライト",
+        "ko": "로고 백라이트",
+        "de": "Logo-Beleuchtung",
+        "fr": "Rétroéclairage du logo",
+        "es": "Luz del logotipo"
+      },
+      "options": [
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "zh-Hans": "关闭",
+            "zh-Hant": "關閉",
+            "ja": "オフ",
+            "ko": "끄기",
+            "de": "Aus",
+            "fr": "Désactivé",
+            "es": "Desactivado"
+          },
+          "bytes": "00"
+        },
+        {
+          "value": "dim",
+          "label": {
+            "en": "Dim",
+            "zh-Hans": "微亮",
+            "zh-Hant": "微亮",
+            "ja": "弱",
+            "ko": "어둡게",
+            "de": "Gedimmt",
+            "fr": "Faible",
+            "es": "Tenue"
+          },
+          "bytes": "01"
+        },
+        {
+          "value": "bright",
+          "label": {
+            "en": "Bright",
+            "zh-Hans": "高亮",
+            "zh-Hant": "高亮",
+            "ja": "強",
+            "ko": "밝게",
+            "de": "Hell",
+            "fr": "Fort",
+            "es": "Brillante"
+          },
+          "bytes": "02"
+        }
+      ],
+      "set": {
+        "frame": "gaia",
+        "body": "02 07 {bytes}",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A 82 07 00 *",
+          "nack": "FF 01 ?? 01 00 0A 82 07 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "02 87",
+        "reply": {
+          "match": "FF 01 ?? 02 00 0A 82 87 00 ??",
+          "nack": "FF 01 ?? 01 00 0A 82 87 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "user-eq",
+      "type": "toggle",
+      "provides": "focal.bathys.user-eq",
+      "icon": "slider.horizontal.3",
+      "name": {
+        "en": "Custom EQ",
+        "zh-Hans": "自定义均衡器",
+        "zh-Hant": "自訂等化器",
+        "ja": "カスタム EQ",
+        "ko": "사용자 지정 EQ",
+        "de": "Benutzer-EQ",
+        "fr": "Égaliseur personnalisé",
+        "es": "Ecualizador personalizado"
+      },
+      "on": "01",
+      "off": "00",
+      "set": {
+        "frame": "gaia",
+        "body": "02 20 {bytes}",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A 82 20 00 *",
+          "nack": "FF 01 ?? 01 00 0A 82 20 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "02 A0",
+        "reply": {
+          "match": "FF 01 ?? 02 00 0A 82 A0 00 ??",
+          "nack": "FF 01 ?? 01 00 0A 82 A0 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq-band-1",
+      "type": "slider",
+      "provides": "focal.bathys.eq-band-1",
+      "name": {
+        "en": "EQ Band 1 (62 Hz)",
+        "zh-Hans": "EQ 频段 1 (62 Hz)",
+        "zh-Hant": "EQ 頻段 1 (62 Hz)",
+        "ja": "EQ バンド 1 (62 Hz)",
+        "ko": "EQ 밴드 1 (62 Hz)",
+        "de": "EQ-Band 1 (62 Hz)",
+        "fr": "Bande EQ 1 (62 Hz)",
+        "es": "Banda EQ 1 (62 Hz)"
+      },
+      "min": -6,
+      "max": 6,
+      "step": 0.5,
+      "unit": "dB",
+      "encode": { "type": "i16be", "scale": 60, "offset": 0 },
+      "set": {
+        "frame": "gaia",
+        "body": "02 1A 01 12 {value} 01",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A 82 1A 00 *",
+          "nack": "FF 01 ?? 01 00 0A 82 1A 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "02 9A 01 12",
+        "reply": {
+          "match": "FF 01 ?? 05 00 0A 82 9A 00 01 12 ?? ??",
+          "nack": "FF 01 ?? 01 00 0A 82 9A 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 11, "type": "i16be", "scale": 0.016666666666666666 }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq-band-2",
+      "type": "slider",
+      "provides": "focal.bathys.eq-band-2",
+      "name": {
+        "en": "EQ Band 2 (Low-Mid)",
+        "zh-Hans": "EQ 频段 2 (中低频)",
+        "zh-Hant": "EQ 頻段 2 (中低頻)",
+        "ja": "EQ バンド 2 (低中域)",
+        "ko": "EQ 밴드 2 (중저음)",
+        "de": "EQ-Band 2 (Tiefmitten)",
+        "fr": "Bande EQ 2 (Bas-médiums)",
+        "es": "Banda EQ 2 (Medios graves)"
+      },
+      "min": -6,
+      "max": 6,
+      "step": 0.5,
+      "unit": "dB",
+      "encode": { "type": "i16be", "scale": 60, "offset": 0 },
+      "set": {
+        "frame": "gaia",
+        "body": "02 1A 01 22 {value} 01",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A 82 1A 00 *",
+          "nack": "FF 01 ?? 01 00 0A 82 1A 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "02 9A 01 22",
+        "reply": {
+          "match": "FF 01 ?? 05 00 0A 82 9A 00 01 22 ?? ??",
+          "nack": "FF 01 ?? 01 00 0A 82 9A 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 11, "type": "i16be", "scale": 0.016666666666666666 }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq-band-3",
+      "type": "slider",
+      "provides": "focal.bathys.eq-band-3",
+      "name": {
+        "en": "EQ Band 3 (1 kHz)",
+        "zh-Hans": "EQ 频段 3 (1 kHz)",
+        "zh-Hant": "EQ 頻段 3 (1 kHz)",
+        "ja": "EQ バンド 3 (1 kHz)",
+        "ko": "EQ 밴드 3 (1 kHz)",
+        "de": "EQ-Band 3 (1 kHz)",
+        "fr": "Bande EQ 3 (1 kHz)",
+        "es": "Banda EQ 3 (1 kHz)"
+      },
+      "min": -6,
+      "max": 6,
+      "step": 0.5,
+      "unit": "dB",
+      "encode": { "type": "i16be", "scale": 60, "offset": 0 },
+      "set": {
+        "frame": "gaia",
+        "body": "02 1A 01 32 {value} 01",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A 82 1A 00 *",
+          "nack": "FF 01 ?? 01 00 0A 82 1A 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "02 9A 01 32",
+        "reply": {
+          "match": "FF 01 ?? 05 00 0A 82 9A 00 01 32 ?? ??",
+          "nack": "FF 01 ?? 01 00 0A 82 9A 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 11, "type": "i16be", "scale": 0.016666666666666666 }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq-band-4",
+      "type": "slider",
+      "provides": "focal.bathys.eq-band-4",
+      "name": {
+        "en": "EQ Band 4 (4 kHz)",
+        "zh-Hans": "EQ 频段 4 (4 kHz)",
+        "zh-Hant": "EQ 頻段 4 (4 kHz)",
+        "ja": "EQ バンド 4 (4 kHz)",
+        "ko": "EQ 밴드 4 (4 kHz)",
+        "de": "EQ-Band 4 (4 kHz)",
+        "fr": "Bande EQ 4 (4 kHz)",
+        "es": "Banda EQ 4 (4 kHz)"
+      },
+      "min": -6,
+      "max": 6,
+      "step": 0.5,
+      "unit": "dB",
+      "encode": { "type": "i16be", "scale": 60, "offset": 0 },
+      "set": {
+        "frame": "gaia",
+        "body": "02 1A 01 42 {value} 01",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A 82 1A 00 *",
+          "nack": "FF 01 ?? 01 00 0A 82 1A 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "02 9A 01 42",
+        "reply": {
+          "match": "FF 01 ?? 05 00 0A 82 9A 00 01 42 ?? ??",
+          "nack": "FF 01 ?? 01 00 0A 82 9A 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 11, "type": "i16be", "scale": 0.016666666666666666 }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq-band-5",
+      "type": "slider",
+      "provides": "focal.bathys.eq-band-5",
+      "name": {
+        "en": "EQ Band 5 (Treble)",
+        "zh-Hans": "EQ 频段 5 (高频)",
+        "zh-Hant": "EQ 頻段 5 (高頻)",
+        "ja": "EQ バンド 5 (高域)",
+        "ko": "EQ 밴드 5 (고음)",
+        "de": "EQ-Band 5 (Höhen)",
+        "fr": "Bande EQ 5 (Aigus)",
+        "es": "Banda EQ 5 (Agudos)"
+      },
+      "min": -6,
+      "max": 6,
+      "step": 0.5,
+      "unit": "dB",
+      "encode": { "type": "i16be", "scale": 60, "offset": 0 },
+      "set": {
+        "frame": "gaia",
+        "body": "02 1A 01 52 {value} 01",
+        "ack": {
+          "match": "FF 01 ?? 01 00 0A 82 1A 00 *",
+          "nack": "FF 01 ?? 01 00 0A 82 1A 05 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "gaia",
+        "body": "02 9A 01 52",
+        "reply": {
+          "match": "FF 01 ?? 05 00 0A 82 9A 00 01 52 ?? ??",
+          "nack": "FF 01 ?? 01 00 0A 82 9A 05 *",
+          "timeout": 1.5,
+          "field": { "offset": 11, "type": "i16be", "scale": 0.016666666666666666 }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq-reset-flat",
+      "type": "action",
+      "icon": "arrow.counterclockwise",
+      "name": {
+        "en": "Reset Custom EQ to 0 dB",
+        "zh-Hans": "重置自定义 EQ 归零",
+        "zh-Hant": "重設自訂 EQ 至 0 dB",
+        "ja": "カスタム EQ を 0 dB にリセット",
+        "ko": "사용자 지정 EQ를 0 dB로 초기화",
+        "de": "Benutzer-EQ auf 0 dB zurücksetzen",
+        "fr": "Réinitialiser l’égaliseur à 0 dB",
+        "es": "Restablecer ecualizador a 0 dB"
+      },
+      "steps": [
+        { "send": { "frame": "gaia", "body": "02 1A 01 12 00 00 00" } },
+        { "expect": "FF 01 ?? 01 00 0A 82 1A 00 *", "nack": "FF 01 ?? 01 00 0A 82 1A 05 *", "timeout": 1.5 },
+        { "send": { "frame": "gaia", "body": "02 1A 01 22 00 00 00" } },
+        { "expect": "FF 01 ?? 01 00 0A 82 1A 00 *", "nack": "FF 01 ?? 01 00 0A 82 1A 05 *", "timeout": 1.5 },
+        { "send": { "frame": "gaia", "body": "02 1A 01 32 00 00 00" } },
+        { "expect": "FF 01 ?? 01 00 0A 82 1A 00 *", "nack": "FF 01 ?? 01 00 0A 82 1A 05 *", "timeout": 1.5 },
+        { "send": { "frame": "gaia", "body": "02 1A 01 42 00 00 00" } },
+        { "expect": "FF 01 ?? 01 00 0A 82 1A 00 *", "nack": "FF 01 ?? 01 00 0A 82 1A 05 *", "timeout": 1.5 },
+        { "send": { "frame": "gaia", "body": "02 1A 01 52 00 00 01" } },
+        { "expect": "FF 01 ?? 01 00 0A 82 1A 00 *", "nack": "FF 01 ?? 01 00 0A 82 1A 05 *", "timeout": 1.5 }
+      ],
+      "refreshControls": ["eq-band-1", "eq-band-2", "eq-band-3", "eq-band-4", "eq-band-5"]
+    }
+  ]
+}
