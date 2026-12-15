@@ -258,5 +258,19 @@
   "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": "5 GHz Wi-Fi에서도 도움이 됩니다: AirDrop 및 AirPlay 탐색이 가끔 2.4 GHz로 전환됩니다.",
   "Hide until Blue Bloom restarts": "Blue Bloom을 다시 시작할 때까지 숨기기",
   "Use %@ (shorter packets)": "%@ 사용(짧은 패킷)",
-  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "이 헤드폰을 SBC로 전환합니다. 패킷이 짧아 Bluetooth 마우스와 키보드의 무선 사용 틈에 들어가지만, 비트레이트는 LDAC나 aptX HD보다 낮습니다."
+  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "이 헤드폰을 SBC로 전환합니다. 패킷이 짧아 Bluetooth 마우스와 키보드의 무선 사용 틈에 들어가지만, 비트레이트는 LDAC나 aptX HD보다 낮습니다.",
+  "Always use slow adaptive recovery": "항상 비트레이트를 천천히 복구",
+  "Raises the bitrate more slowly after a dropout. Automatic on 2.4 GHz Wi-Fi and with a Bluetooth LE mouse.": "끊김 후 비트레이트를 더 천천히 올립니다. 2.4 GHz Wi-Fi를 쓰거나 Bluetooth LE 마우스가 연결되면 자동으로 적용됩니다.",
+  "Inherit the link priority from macOS": "macOS의 링크 우선순위 이어받기",
+  "Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.": "헤드폰을 넘겨받기 전에 macOS를 통해 잠깐 무음을 재생하여 링크의 높은 우선순위가 유지될 수 있게 합니다. 변경하면 헤드폰을 다시 연결합니다.",
+  "Short packets with a Bluetooth LE mouse": "Bluetooth LE 마우스 사용 시 짧은 패킷",
+  "Sends SBC and aptX in shorter packets while a Bluetooth LE mouse or trackpad is connected. On by default; a change applies right away, without reconnecting.": "Bluetooth LE 마우스나 트랙패드가 연결된 동안 SBC와 aptX를 더 짧은 패킷으로 보냅니다. 기본적으로 켜져 있으며, 변경하면 다시 연결하지 않고 바로 적용됩니다.",
+  "All switches are at their defaults.": "모든 스위치가 기본값입니다.",
+  "Changed: %@": "변경됨: %@",
+  "Reset to Defaults": "기본값으로 재설정",
+  "Hide": "가리기",
+  "Experiments": "실험 기능",
+  "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "끊김을 조사하기 위한 것으로, 끊김을 막는 효과가 입증된 항목은 없습니다. 비교할 때는 한 번에 하나씩만 변경하세요. 가려도 스위치 상태는 그대로이며, ‘정보’의 버전을 Option 키를 누른 채 클릭하면 다시 표시됩니다.",
+  "Experiments are now in Settings › Advanced": "실험 기능이 이제 ‘설정 › 고급’에 표시됩니다",
+  "Experiments are hidden": "실험 기능을 가렸습니다"
 }

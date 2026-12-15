@@ -42,6 +42,12 @@ final class AppModel {
                                                                blockedWrites: 0, partialWrites: 0, sendBufferBytes: -1, sendLowWaterBytes: -1)
     private(set) var shortPacketsActive = false
     private(set) var effectiveMTU: UInt16 = 0
+    // Outgoing MTU of the media channel itself, before any cap
+    private(set) var channelMTU: UInt16 = 0
+    // How the current (or last) session got the headphones' link, and the ACL priority warmup (BBExperiments inheritACLPriority)
+    private(set) var takeover = SourceTakeover()
+    // Bluetooth controller chip, such as "Apple N1" or "BCM_4387", for diagnostics; read once in the background
+    private(set) var bluetoothChipset = "unknown"
     // When captured audio was last thrown away because the Bluetooth link could not carry it: a dropout (see fixedRateDropouts)
     private(set) var lastDropout: Date?
     private(set) var sourceRate: Double = 0
@@ -148,12 +154,15 @@ final class AppModel {
     @ObservationIgnored private let batteryPublisher = BatteryPublisher()
     @ObservationIgnored private var linkDownSince: Date?
     @ObservationIgnored private var switchedOutput = false
-    @ObservationIgnored private var droppedSeconds: Double = 0
+    // Captured audio thrown away in this session (diagnostics)
+    @ObservationIgnored private(set) var droppedSeconds: Double = 0
     @ObservationIgnored private var returnTimer: Timer?
     @ObservationIgnored private var lastInputIdle: Double = 0
     @ObservationIgnored private var lastWiFiCheck = Date.distantPast
     @ObservationIgnored private var lastWiFiSummary = ""
     @ObservationIgnored private var lastHIDSummary = ""
+    @ObservationIgnored private var chipsetQueries = 0
+    @ObservationIgnored private var chipsetQueryRunning = false
     // When the media channel refused data for 100 ms or more, over the last coexistenceWindow seconds (one entry per block)
     @ObservationIgnored private var recentLongBlocks: [Date] = []
     @ObservationIgnored private var lastDropoutLog = Date.distantPast
@@ -457,6 +466,22 @@ final class AppModel {
         fallbackCodec = controller?.fallbackCodec
         fallbackReason = controller?.fallbackReason ?? .none
         headsetDelay = controller?.headsetDelayMs ?? 0
+        // Kept after a disconnect, for diagnostics copied right after one
+        if let controller { takeover = controller.takeover }
+    }
+
+    // Off the main thread, until it is known (bluetoothd may not be ready right after login); gives up after a few times
+    private func refreshBluetoothChipset() {
+        guard bluetoothChipset == "unknown", !chipsetQueryRunning, chipsetQueries < 5 else { return }
+        chipsetQueries += 1
+        chipsetQueryRunning = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let chipset = Diagnostics.bluetoothChipset()
+            DispatchQueue.main.async {
+                self?.chipsetQueryRunning = false
+                if let chipset { self?.bluetoothChipset = chipset }
+            }
+        }
     }
 
     // Connect / Retry: the user asks to connect the current headphones now
@@ -535,6 +560,7 @@ final class AppModel {
         writeBlockStats = stats
         shortPacketsActive = controller?.shortPacketsActive ?? false
         effectiveMTU = controller?.effectiveMTU ?? 0
+        channelMTU = controller?.channelMTU ?? 0
         let droppedRecently = lastDropout.map { now.timeIntervalSince($0) < Self.coexistenceWindow } ?? false
         let stutter = isStreaming && bleHIDCoexistence && (droppedRecently || recentLongBlocks.count >= Self.coexistenceBlocks)
         if stutter, !coexistenceStutter {
@@ -555,6 +581,7 @@ final class AppModel {
                                                       blockedWrites: 0, partialWrites: 0, sendBufferBytes: -1, sendLowWaterBytes: -1)
             shortPacketsActive = false
             effectiveMTU = 0
+            channelMTU = 0
         }
     }
 
@@ -569,8 +596,9 @@ final class AppModel {
     // The codec to offer in the coexistence notice: SBC, the codec the engine caps at 2-DH3 packets (363 B) while a Bluetooth
     // LE pointer is connected, when these headphones support it and it is not disabled. Not AAC: one access unit per packet is
     // about 850-930 B at 320 kbps, longer than LDAC's packets, and capping it at 363 B would hold it near 120 kbps. nil while
-    // the stream already sends short packets (SBC, or aptX, also capped at 363 B)
+    // the stream already sends short packets (SBC, or aptX, also capped at 363 B), or the short-packets experiment is off
     var shortPacketCodec: CodecID? {
+        guard BBExperiments.shared.shortPackets else { return nil }
         guard let current = configuration?.codec, current != .sbc, current != .aptX, !shortPacketsActive else { return nil }
         guard availableCodecs.contains(.sbc), !settings.disabledCodecs.contains(.sbc) else { return nil }
         return .sbc
@@ -623,6 +651,7 @@ final class AppModel {
             maybeAutoCheckForUpdates()
             wifiOn24GHz = A2DPWiFiOn24GHz()
             refreshBluetoothHID()
+            refreshBluetoothChipset()
             let summary = A2DPWiFiSummary()
             if summary != lastWiFiSummary {
                 if lastWiFiSummary.isEmpty {

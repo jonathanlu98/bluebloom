@@ -258,5 +258,19 @@
   "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": "5 GHz の Wi-Fi でも効果があります：AirDrop と AirPlay の検出はときどき 2.4 GHz に切り替わります。",
   "Hide until Blue Bloom restarts": "Blue Bloom を再起動するまで隠す",
   "Use %@ (shorter packets)": "%@ にする（短いパケット）",
-  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "このヘッドフォンを SBC に切り替えます。パケットが短く Bluetooth マウスやキーボードの電波の合間に収まりますが、ビットレートは LDAC や aptX HD より低くなります。"
+  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "このヘッドフォンを SBC に切り替えます。パケットが短く Bluetooth マウスやキーボードの電波の合間に収まりますが、ビットレートは LDAC や aptX HD より低くなります。",
+  "Always use slow adaptive recovery": "常にビットレートをゆっくり戻す",
+  "Raises the bitrate more slowly after a dropout. Automatic on 2.4 GHz Wi-Fi and with a Bluetooth LE mouse.": "音切れの後、ビットレートをよりゆっくり上げます。2.4 GHz Wi-Fi の使用時や Bluetooth LE マウスの接続時は自動で有効になります。",
+  "Inherit the link priority from macOS": "macOS のリンク優先度を引き継ぐ",
+  "Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.": "ヘッドフォンを引き継ぐ前に macOS 経由で無音を少しだけ再生し、リンクの高い優先度が残るようにします。変更するとヘッドフォンを再接続します。",
+  "Short packets with a Bluetooth LE mouse": "Bluetooth LE マウス使用時は短いパケットで送る",
+  "Sends SBC and aptX in shorter packets while a Bluetooth LE mouse or trackpad is connected. On by default; a change applies right away, without reconnecting.": "Bluetooth LE のマウスやトラックパッドの接続中、SBC と aptX を短いパケットで送ります。デフォルトでオン。変更は再接続なしですぐに反映されます。",
+  "All switches are at their defaults.": "すべてのスイッチがデフォルトです。",
+  "Changed: %@": "変更済み：%@",
+  "Reset to Defaults": "デフォルトに戻す",
+  "Hide": "隠す",
+  "Experiments": "実験的機能",
+  "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "音切れの調査用です。音切れを防ぐ効果が確認されたものはありません。比較するときは一度に 1 つだけ変更してください。隠してもスイッチの状態は変わりません。再表示するには「情報」のバージョンを Option キーを押しながらクリックします。",
+  "Experiments are now in Settings › Advanced": "実験的機能を「設定 › 詳細」に表示しました",
+  "Experiments are hidden": "実験的機能を隠しました"
 }

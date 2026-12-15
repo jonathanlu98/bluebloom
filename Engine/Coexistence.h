@@ -11,6 +11,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class A2DPCodec, CodecConfiguration;
+
 NS_ASSUME_NONNULL_BEGIN
 
 // Counts of connected Bluetooth HID devices, by kind. A device that declares both a pointer and a keyboard usage (some
@@ -39,5 +41,10 @@ NSString *A2DPHIDCensusSummary(A2DPHIDCensus census);
 // is on 2.4 GHz, when a Bluetooth LE pointer is connected, or always with the slow-abr experiment. Lock-free: safe on the
 // real-time media thread
 BOOL A2DPSlowRecoveryCached(void);
+
+// Effective outgoing MTU for an encoder of this configuration on a media channel of outMTU: the codec's 2-DH5 cap on 2.4 GHz
+// Wi-Fi, then its 2-DH3 cap while a Bluetooth LE pointer shares the radio, unless the short-packets experiment is off. Never above
+// outMTU; the codec decides whether a cap applies
+uint16_t A2DPEffectiveMTU(A2DPCodec *codec, CodecConfiguration *_Nullable configuration, uint16_t outMTU, BOOL wifiOn24GHz, BOOL blePointer);
 
 NS_ASSUME_NONNULL_END

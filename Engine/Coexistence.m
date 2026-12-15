@@ -144,3 +144,10 @@ NSString *A2DPHIDCensusSummary(A2DPHIDCensus census) {
 BOOL A2DPSlowRecoveryCached(void) {
     return [BBExperiments shared].slowABR || A2DPWiFiOn24GHzCached() || A2DPBLEHIDCoexActiveCached();
 }
+
+uint16_t A2DPEffectiveMTU(A2DPCodec *codec, CodecConfiguration *configuration, uint16_t outMTU, BOOL wifiOn24GHz, BOOL blePointer) {
+    uint16_t mtu = [codec effectiveMTUForOutMTU:outMTU prefer2DH5:wifiOn24GHz];
+    if (!blePointer || !configuration || ![BBExperiments shared].shortPackets) return mtu;
+    uint16_t shortMTU = [codec shortPacketMTUForOutMTU:mtu configuration:configuration];
+    return shortMTU > 0 && shortMTU < mtu ? shortMTU : mtu;
+}

@@ -258,5 +258,19 @@
   "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": "在 5 GHz Wi-Fi 下同样有帮助：隔空投送和隔空播放的发现过程会不时切到 2.4 GHz。",
   "Hide until Blue Bloom restarts": "隐藏，直到 Blue Bloom 重新启动",
   "Use %@ (shorter packets)": "改用 %@（短包）",
-  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "让这副耳机改用 SBC：它的数据包足够短，能塞进蓝牙鼠标和键盘占用无线电的间隙，但码率低于 LDAC 或 aptX HD。"
+  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "让这副耳机改用 SBC：它的数据包足够短，能塞进蓝牙鼠标和键盘占用无线电的间隙，但码率低于 LDAC 或 aptX HD。",
+  "Always use slow adaptive recovery": "始终放慢自适应码率回升",
+  "Raises the bitrate more slowly after a dropout. Automatic on 2.4 GHz Wi-Fi and with a Bluetooth LE mouse.": "断音后更慢地提高码率。使用 2.4 GHz Wi-Fi 或连接蓝牙 LE 鼠标时会自动启用。",
+  "Inherit the link priority from macOS": "继承 macOS 的链路优先级",
+  "Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.": "接管耳机前，先通过 macOS 播放片刻静音，让耳机的链路有机会保留高优先级。切换后将重连耳机。",
+  "Short packets with a Bluetooth LE mouse": "使用蓝牙 LE 鼠标时发送短包",
+  "Sends SBC and aptX in shorter packets while a Bluetooth LE mouse or trackpad is connected. On by default; a change applies right away, without reconnecting.": "连接蓝牙 LE 鼠标或触控板时，以更短的数据包发送 SBC 和 aptX。默认打开；切换后立即生效，无需重连。",
+  "All switches are at their defaults.": "所有开关均为默认值。",
+  "Changed: %@": "已更改：%@",
+  "Reset to Defaults": "恢复默认",
+  "Hide": "隐藏",
+  "Experiments": "实验开关",
+  "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "用于排查断音，目前都没有被证实能避免断音。请一次只切换一个开关进行对比。隐藏不会改变开关状态；按住 Option 键点按“关于”中的版本号可再次显示。",
+  "Experiments are now in Settings › Advanced": "实验开关已显示在“设置 › 高级”中",
+  "Experiments are hidden": "实验开关已隐藏"
 }

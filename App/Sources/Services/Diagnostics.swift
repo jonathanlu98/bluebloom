@@ -1,5 +1,5 @@
 // Diagnostics for bug reports, from the About pane:
-//   - "Copy Diagnostics": a text summary (build, system, settings, audio, connection with the media channel's write blocking
+//   - "Copy Diagnostics": a text summary that starts with six lines on how the radio is shared (coexistenceSnapshot), then (build, system, settings, audio, connection with the media channel's write blocking
 //     statistics, Wi-Fi, Bluetooth HID devices as counts by kind (no names or addresses), remembered headphones with
 //     their Device ID record and the codec capability bytes they declared). It has no device or network names or addresses,
 //     so it can be pasted into a public issue as is.
@@ -22,7 +22,9 @@ enum Diagnostics {
 
     static func summary(_ model: AppModel) -> String {
         let settings = model.settings
-        var lines = [
+        let census = Snapshot.isActive ? model.hidCensus : A2DPBluetoothHIDCensus()
+        var lines = coexistenceSnapshot(model, census: census) + [
+            "",
             "Blue Bloom \(AppModel.versionDescription)",
             "Codecs compiled in: \(A2DPCodec.allCodecs().map(\.identifier.rawValue).joined(separator: ", "))",
             "macOS \(AppModel.osVersion) (\(AppModel.osBuild))\(Compatibility.isTested ? "" : ", untested"), \(AppModel.macModel)",
@@ -91,7 +93,6 @@ enum Diagnostics {
 
         // Bluetooth LE mice and keyboards take the radio ahead of the headphones (GitHub issue #18). Counts by kind only
         section("Bluetooth HID")
-        let census = Snapshot.isActive ? model.hidCensus : A2DPBluetoothHIDCensus()
         lines.append(A2DPHIDCensusSummary(census))
         lines.append("coexistence mode: \(Snapshot.isActive ? model.bleHIDCoexistence : A2DPBLEHIDCoexActiveCached()), 2-DH3 packet cap: \(model.shortPacketsActive ? "active" : "inactive"), stutter notice: \(model.coexistenceStutter ? (model.coexistenceNoticeDismissed ? "closed" : "shown") : "not shown")")
 
@@ -117,6 +118,52 @@ enum Diagnostics {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    // What decides how the radio is shared (GitHub issue #18), in six lines at the top, to tell one report from the next at a
+    // glance. Like the rest of the summary: no names, addresses or serial numbers
+    private static func coexistenceSnapshot(_ model: AppModel, census: A2DPHIDCensus) -> [String] {
+        let experiments = BBExperiments.shared
+        func onOff(_ on: Bool) -> String { on ? "on" : "off" }
+        let helper: String
+        if !model.settings.pauseAWDLWhileStreaming {
+            helper = "disabled"
+        } else {
+            switch model.awdlHelperState {
+            case .missing: helper = "disabled (not installed)"
+            case .outdated, .current:
+                helper = (model.awdlSuppressed ? "enabled & paused" : "enabled & idle") + (model.awdlHelperState == .outdated ? " (outdated)" : "")
+            }
+        }
+        var stream = "no stream"
+        let blocks = model.writeBlockStats
+        if let configuration = model.configuration, model.isConnected {
+            stream = "\(configuration.codec.rawValue) \(Int(configuration.sampleRate)) Hz, nominal \(Int(configuration.nominalKbps)) kbps, recent \(Int(model.liveKbps)) kbps, "
+                + "MTU effective \(model.effectiveMTU) / channel \(model.channelMTU), SO_SNDBUF \(blocks.sendBufferBytes), SO_SNDLOWAT \(blocks.sendLowWaterBytes)"
+        }
+        return [
+            "[Coexistence Snapshot]",
+            "Controller & OS: \(model.bluetoothChipset), macOS \(AppModel.osVersion) (\(AppModel.osBuild)), Wi-Fi \(A2DPWiFiSummary()), AWDL/NAN helper \(helper)",
+            "Bluetooth HID: \(A2DPHIDCensusSummary(census))",
+            "Experiments: inheritACLPriority=\(onOff(experiments.inheritACLPriority)), shortPackets=\(onOff(experiments.shortPackets)), slowABR=\(experiments.slowABR ? "on" : "auto")",
+            "Takeover: \(SourceTakeoverDescription(model.takeover))",
+            "Stream: \(stream)",
+            "Stutter: write blocks >=50/100/200 ms \(blocks.blocksOver50ms)/\(blocks.blocksOver100ms)/\(blocks.blocksOver200ms) (longest \(Int(blocks.maxBlockMs)) ms), "
+                + "dropped \(String(format: "%.2f", model.droppedSeconds)) s, partial writes \(blocks.partialWrites)",
+        ]
+    }
+
+    // The Bluetooth controller chip as System Information names it ("Apple N1", "BCM_4387"); nil when it is not known. Runs a
+    // tool for about 0.1 s: not on the main thread. Only that one field is taken, and only if it looks like a chip name: the
+    // same report has the controller's address and the paired devices
+    nonisolated static func bluetoothChipset() -> String? {
+        guard let text = try? run("/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json", "-detailLevel", "mini"]),
+              let report = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let sections = report["SPBluetoothDataType"] as? [[String: Any]],
+              let chipset = sections.lazy.compactMap({ ($0["controller_properties"] as? [String: Any])?["controller_chipset"] as? String }).first,
+              chipset.range(of: "^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$", options: .regularExpression) != nil,
+              chipset.range(of: "([0-9A-Fa-f]{2}[-:]){5}", options: .regularExpression) == nil else { return nil }
+        return chipset
     }
 
     // Wi-Fi and Bluetooth share one radio on many Macs (Apple N1 among them), so what Wi-Fi was doing helps explain dropouts
@@ -170,11 +217,13 @@ enum Diagnostics {
     // The daemon's connection-related categories, without the per-request noise of Blue Bloom's own connection attempts
     // (dozens of refused requests per second while it grabs a channel). Plus, in any category, the lines that show how the
     // controller shares the radio (GitHub issue #18): link mode changes (sniff/active, "ModeChange"), Wi-Fi/Bluetooth
-    // coexistence updates ("coexChanged"), the vendor command that raises a link's priority ("WRITE_HI_PRIO_CONN") and the LE
-    // HID high priority handling ("LEHID")
+    // coexistence updates ("coexChanged"), a link's priority being raised or lowered ("setPriority" and the vendor command it ends
+    // in: "BD_VSC_WRITE_HI_PRIO_CONN" on Broadcom controllers such as BCM_4387, "BD_VSC_SET_UNIFIED_PRIORITY" on the Apple N1 and
+    // later) and the LE HID high priority handling ("LEHID")
     nonisolated private static let systemLogPredicate = """
         (process == "bluetoothd" AND (eventMessage CONTAINS "ModeChange" OR eventMessage CONTAINS "coexChanged" \
-        OR eventMessage CONTAINS "WRITE_HI_PRIO_CONN" OR eventMessage CONTAINS "LEHID")) OR \
+        OR eventMessage CONTAINS "WRITE_HI_PRIO_CONN" OR eventMessage CONTAINS "BD_VSC_SET_UNIFIED_PRIORITY" \
+        OR eventMessage CONTAINS "setPriority" OR eventMessage CONTAINS "LEHID")) OR \
         (process == "bluetoothd" AND category IN {"Server.XPC", "Server.L2CAPChannel", "Stack.L2CAP", "Stack.AVDTP", "Server.Core", \
         "Server.Remote", "Server.A2DP", "CBStackDeviceMonitor", "Server.App", "Server.RFCOMMChannel", "Stack.RFCOMM", "Stack.DEVMGR", \
         "Server.FastConnect", "Server.Handsfree", "Stack.HCI"} AND NOT (eventMessage CONTAINS "could not connect to device" \

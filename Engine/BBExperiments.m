@@ -4,6 +4,11 @@
 NSString *const BBExperimentsVisibleKey = @"BBShowExperiments";
 
 NSString *const BBExperimentSlowABRKey = @"BBExpSlowABR";
+NSString *const BBExperimentInheritACLPriorityKey = @"BBExpInheritACLPriority";
+NSString *const BBExperimentShortPacketsKey = @"BBExpShortPackets";
+
+NSNotificationName const BBExperimentsDidChangeNotification = @"BBExperimentsDidChangeNotification";
+NSString *const BBExperimentChangedKey = @"key";
 
 static NSString *const kTestSuspendAfterSecondsKey = @"BBExpTestSuspendAfterSeconds";
 static NSString *const kTestResumeAfterSecondsKey = @"BBExpTestResumeAfterSeconds";
@@ -31,9 +36,26 @@ static double Seconds(NSString *key, double minimum, double fallback) {
     return seconds >= minimum ? seconds : fallback;
 }
 
+static BOOL Switch(NSString *key, BOOL fallback) {
+    return [Defaults() objectForKey:key] ? [Defaults() boolForKey:key] : fallback;
+}
+
+static BOOL StoredSlowABR(void) { return Switch(BBExperimentSlowABRKey, NO); }
+static BOOL StoredInheritACLPriority(void) { return Switch(BBExperimentInheritACLPriorityKey, NO); }
+static BOOL StoredShortPackets(void) { return Switch(BBExperimentShortPacketsKey, YES); }
+
+// Updates a cached switch and announces it when it changed
+static void Update(_Atomic BOOL *cache, BOOL value, NSString *key) {
+    if (atomic_exchange_explicit(cache, value, memory_order_relaxed) == value) return;
+    [NSNotificationCenter.defaultCenter postNotificationName:BBExperimentsDidChangeNotification object:nil
+                                                    userInfo:@{ BBExperimentChangedKey: key }];
+}
+
 @implementation BBExperiments {
-    // Cached for the real-time media thread (BitrateAdapter calls slowABR on every 2 ms ABR tick)
+    // Cached so any thread reads them without a lock (BitrateAdapter calls slowABR on every 2 ms ABR tick)
     _Atomic BOOL _slowABR;
+    _Atomic BOOL _inheritACLPriority;
+    _Atomic BOOL _shortPackets;
 }
 
 + (BBExperiments *)shared {
@@ -45,7 +67,9 @@ static double Seconds(NSString *key, double minimum, double fallback) {
 
 - (instancetype)init {
     if ((self = [super init])) {
-        atomic_store_explicit(&_slowABR, [Defaults() boolForKey:BBExperimentSlowABRKey], memory_order_relaxed);
+        atomic_store_explicit(&_slowABR, StoredSlowABR(), memory_order_relaxed);
+        atomic_store_explicit(&_inheritACLPriority, StoredInheritACLPriority(), memory_order_relaxed);
+        atomic_store_explicit(&_shortPackets, StoredShortPackets(), memory_order_relaxed);
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(defaultsDidChange)
                                                    name:NSUserDefaultsDidChangeNotification object:nil];
     }
@@ -53,11 +77,18 @@ static double Seconds(NSString *key, double minimum, double fallback) {
 }
 
 - (void)defaultsDidChange {
-    atomic_store_explicit(&_slowABR, [Defaults() boolForKey:BBExperimentSlowABRKey], memory_order_relaxed);
+    Update(&_slowABR, StoredSlowABR(), BBExperimentSlowABRKey);
+    Update(&_inheritACLPriority, StoredInheritACLPriority(), BBExperimentInheritACLPriorityKey);
+    Update(&_shortPackets, StoredShortPackets(), BBExperimentShortPacketsKey);
+}
+
+- (void)store:(BOOL)value key:(NSString *)key {
+    [Defaults() setBool:value forKey:key];
+    [self defaultsDidChange];
 }
 
 + (NSArray<NSString *> *)allKeys {
-    return @[BBExperimentSlowABRKey,
+    return @[BBExperimentSlowABRKey, BBExperimentInheritACLPriorityKey, BBExperimentShortPacketsKey,
              kTestSuspendAfterSecondsKey, kTestResumeAfterSecondsKey, kAutoConnectKey,
              kRetiredLogLinkStateKey,
              kRetiredKeepWarmKey, kRetiredAvrcpKeepaliveKey, kRetiredAvrcpKeepaliveSecondsKey,
@@ -71,10 +102,13 @@ static double Seconds(NSString *key, double minimum, double fallback) {
 }
 
 - (BOOL)slowABR { return atomic_load_explicit(&_slowABR, memory_order_relaxed); }
-- (void)setSlowABR:(BOOL)value {
-    atomic_store_explicit(&_slowABR, value, memory_order_relaxed);
-    [Defaults() setBool:value forKey:BBExperimentSlowABRKey];
-}
+- (void)setSlowABR:(BOOL)value { [self store:value key:BBExperimentSlowABRKey]; }
+
+- (BOOL)inheritACLPriority { return atomic_load_explicit(&_inheritACLPriority, memory_order_relaxed); }
+- (void)setInheritACLPriority:(BOOL)value { [self store:value key:BBExperimentInheritACLPriorityKey]; }
+
+- (BOOL)shortPackets { return atomic_load_explicit(&_shortPackets, memory_order_relaxed); }
+- (void)setShortPackets:(BOOL)value { [self store:value key:BBExperimentShortPacketsKey]; }
 
 - (double)testSuspendAfterSeconds { return [Defaults() doubleForKey:kTestSuspendAfterSecondsKey]; }
 - (void)setTestSuspendAfterSeconds:(double)value { [Defaults() setDouble:value forKey:kTestSuspendAfterSecondsKey]; }
@@ -87,6 +121,8 @@ static double Seconds(NSString *key, double minimum, double fallback) {
 - (NSArray<NSString *> *)activeNames {
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     if (self.slowABR) [names addObject:@"slow-abr"];
+    if (self.inheritACLPriority) [names addObject:@"inherit-acl-priority"];
+    if (!self.shortPackets) [names addObject:@"short-packets off"];
     if (self.testSuspendAfterSeconds > 0) {
         [names addObject:[NSString stringWithFormat:@"test-suspend (after %.0f s, resume after %.0f s)", self.testSuspendAfterSeconds, self.testResumeAfterSeconds]];
     }

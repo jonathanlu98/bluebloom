@@ -568,7 +568,7 @@ struct AboutPane: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { experimentsNotice = false }
                     }
                 if experimentsNotice {
-                    Text(verbatim: showExperiments ? "Experiments are now in Settings › Advanced" : "Experiments are hidden")
+                    Text(showExperiments ? "Experiments are now in Settings › Advanced" : "Experiments are hidden")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
