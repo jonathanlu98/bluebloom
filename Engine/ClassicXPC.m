@@ -1,4 +1,5 @@
 #import "ClassicXPC.h"
+#import "BBLog.h"
 #include <xpc/xpc.h>
 #include <sys/socket.h>
 #include <fcntl.h>
@@ -34,6 +35,112 @@ static const int64_t kConnectServices = 4096;
 static const int64_t kStatePoweredOn = 5;
 static const int64_t kSyncQueryTimeoutSeconds = 2;
 static const int kResultConnectionLost = -1;
+
+// 16-bit form of a service UUID as bluetoothd gives it: 2 bytes, or 16 bytes built on the Bluetooth base UUID
+// (0000xxxx-0000-1000-8000-00805F9B34FB); 0 for any other UUID
+static uint16_t ServiceUUID16(const uint8_t *uuid, size_t length) {
+    static const uint8_t base[12] = {0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB};
+    if (!uuid) return 0;
+    if (length == 2) return (uint16_t)(uuid[0] << 8 | uuid[1]);
+    if (length == 16 && uuid[0] == 0 && uuid[1] == 0 && memcmp(uuid + 4, base, sizeof(base)) == 0) return (uint16_t)(uuid[2] << 8 | uuid[3]);
+    return 0;
+}
+
+// A service UUID as 16 bytes: a 2-byte one put into the Bluetooth base UUID; NO for any other length
+static BOOL ServiceUUID128(const uint8_t *uuid, size_t length, uint8_t out[16]) {
+    static const uint8_t base[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB};
+    if (!uuid) return NO;
+    if (length == 16) {
+        memcpy(out, uuid, 16);
+        return YES;
+    }
+    if (length != 2 && length != 4) return NO;
+    memcpy(out, base, 16);
+    memcpy(out + 4 - length, uuid, length);
+    return YES;
+}
+
+// "1101" or a 128-bit UUID as text, as 16 bytes; NO when it is neither
+static BOOL WantedServiceUUID(NSString *uuidText, uint8_t wanted[16]) {
+    if (uuidText.length == 4) {
+        unsigned value = 0;
+        if (![[NSScanner scannerWithString:uuidText] scanHexInt:&value] || value > 0xFFFF) return NO;
+        uint8_t short16[2] = {(uint8_t)(value >> 8), (uint8_t)value};
+        return ServiceUUID128(short16, 2, wanted);
+    }
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:uuidText];
+    if (!uuid) return NO;
+    [uuid getUUIDBytes:wanted];
+    return YES;
+}
+
+@implementation ClassicDeviceRecord {
+    xpc_object_t _record;
+}
+
+- (instancetype)initWithRecord:(xpc_object_t)record {
+    if ((self = [super init])) {
+        _record = record;
+        const uint8_t *bytes = xpc_dictionary_get_uuid(record, "kCBMsgArgDeviceUUID");
+        _device = bytes ? [[NSUUID alloc] initWithUUIDBytes:bytes] : nil;
+        _linkState = xpc_dictionary_get_int64(record, "kCBMsgArgInternalState");
+    }
+    return self;
+}
+
+// Calls body for each listed service with an RFCOMM channel (1–30) until it returns NO
+- (void)eachRFCOMMService:(BOOL (^)(const uint8_t *uuid, size_t length, uint8_t channel))body {
+    xpc_object_t services = xpc_dictionary_get_value(_record, "kCBMsgArgServices");
+    if (!services || xpc_get_type(services) != XPC_TYPE_ARRAY) return;
+    xpc_array_apply(services, ^bool(size_t index, xpc_object_t service) {
+        if (xpc_get_type(service) != XPC_TYPE_DICTIONARY) return true;
+        int64_t rfcomm = xpc_dictionary_get_int64(service, "kCBMsgArgRFCOMMChannelID");
+        if (rfcomm <= 0 || rfcomm >= 31) return true;
+        size_t length = 0;
+        const uint8_t *uuid = xpc_dictionary_get_data(service, "kCBMsgArgServiceUUID", &length);
+        return body(uuid, length, (uint8_t)rfcomm);
+    });
+}
+
+- (uint8_t)rfcommChannelForService:(uint16_t)service16 {
+    __block uint8_t found = 0;
+    [self eachRFCOMMService:^BOOL(const uint8_t *uuid, size_t length, uint8_t channel) {
+        if (ServiceUUID16(uuid, length) != service16) return YES;
+        found = channel;
+        return NO;
+    }];
+    return found;
+}
+
+- (uint8_t)rfcommChannelForServiceUUID:(NSString *)uuidText {
+    uint8_t wanted[16];
+    if (!WantedServiceUUID(uuidText, wanted)) return 0;
+    const uint8_t *wantedBytes = wanted;
+    __block uint8_t found = 0;
+    [self eachRFCOMMService:^BOOL(const uint8_t *uuid, size_t length, uint8_t channel) {
+        uint8_t full[16];
+        if (!ServiceUUID128(uuid, length, full) || memcmp(full, wantedBytes, 16) != 0) return YES;
+        found = channel;
+        return NO;
+    }];
+    return found;
+}
+
+- (NSString *)rfcommServicesDescription {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    [self eachRFCOMMService:^BOOL(const uint8_t *uuid, size_t length, uint8_t channel) {
+        uint16_t service16 = ServiceUUID16(uuid, length);
+        NSString *name = service16 ? [NSString stringWithFormat:@"0x%04X", service16]
+                       : uuid && length == 16 ? [[NSUUID alloc] initWithUUIDBytes:uuid].UUIDString
+                       : uuid && length ? [BBHex(uuid, length) stringByReplacingOccurrencesOfString:@" " withString:@""]
+                       : @"unnamed";
+        [parts addObject:[NSString stringWithFormat:@"%@ on channel %u", name, channel]];
+        return YES;
+    }];
+    return parts.count ? [parts componentsJoinedByString:@", "] : @"(none listed)";
+}
+
+@end
 
 @implementation ClassicSession {
     xpc_connection_t _connection;
@@ -99,26 +206,8 @@ static xpc_object_t DeviceArgs(NSUUID *device) {
     return args;
 }
 
-// bluetoothd's record of a device, looked up by address (answered from its records: nothing is sent over the air).
-// Bounded wait on a dedicated reply queue so a wedged bluetoothd cannot hang the main queue indefinitely
-- (nullable xpc_object_t)deviceRecordForAddress:(NSString *)address {
-    xpc_object_t connection = _connection;
-    if (!connection) return nil;
-    xpc_object_t args = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_string(args, "kCBMsgArgAddressString", address.lowercaseString.UTF8String);
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_int64(message, kMsgId, kMsgRetrievePeerWithAddress);
-    xpc_dictionary_set_value(message, kMsgArgs, args);
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    __block xpc_object_t reply = nil;
-    xpc_connection_send_message_with_reply(connection, message, _replyQueue, ^(xpc_object_t response) {
-        reply = response;
-        dispatch_semaphore_signal(done);
-    });
-    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, kSyncQueryTimeoutSeconds * NSEC_PER_SEC)) != 0) {
-        fprintf(stderr, "Looking up device by address timed out after %lld s\n", kSyncQueryTimeoutSeconds);
-        return nil;
-    }
+// The devices dictionary of a reply to a lookup by address; nil (with the reason on stderr) when there is none
+static xpc_object_t DevicesFromReply(xpc_object_t reply) {
     if (!reply || xpc_get_type(reply) != XPC_TYPE_DICTIONARY) {
         if (reply && xpc_get_type(reply) == XPC_TYPE_ERROR) {
             const char *desc = xpc_dictionary_get_string(reply, XPC_ERROR_KEY_DESCRIPTION);
@@ -136,34 +225,84 @@ static xpc_object_t DeviceArgs(NSUUID *device) {
     return devices;
 }
 
-- (NSUUID *)lookupAddress:(NSString *)address {
+static xpc_object_t LookupMessage(NSString *address) {
+    xpc_object_t args = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(args, "kCBMsgArgAddressString", address.lowercaseString.UTF8String);
+    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_int64(message, kMsgId, kMsgRetrievePeerWithAddress);
+    xpc_dictionary_set_value(message, kMsgArgs, args);
+    return message;
+}
+
+// bluetoothd's record of a device, looked up by address (answered from its records: nothing is sent over the air).
+// Bounded wait on a dedicated reply queue so a wedged bluetoothd cannot hang the main queue indefinitely
+- (nullable xpc_object_t)deviceRecordForAddress:(NSString *)address {
+    xpc_object_t connection = _connection;
+    if (!connection) return nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block xpc_object_t reply = nil;
+    xpc_connection_send_message_with_reply(connection, LookupMessage(address), _replyQueue, ^(xpc_object_t response) {
+        reply = response;
+        dispatch_semaphore_signal(done);
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, kSyncQueryTimeoutSeconds * NSEC_PER_SEC)) != 0) {
+        fprintf(stderr, "Looking up device by address timed out after %lld s\n", kSyncQueryTimeoutSeconds);
+        return nil;
+    }
+    return DevicesFromReply(reply);
+}
+
+- (void)lookupRecordForAddress:(NSString *)address completion:(void (^)(ClassicDeviceRecord *_Nullable))completion {
+    xpc_object_t connection = _connection;
+    if (!connection) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+        return;
+    }
+    // The reply and the time limit both come on the main queue: whichever is first answers, the other does nothing
+    __block BOOL answered = NO;
+    void (^answer)(ClassicDeviceRecord *) = ^(ClassicDeviceRecord *record) {
+        if (answered) return;
+        answered = YES;
+        completion(record);
+    };
+    xpc_connection_send_message_with_reply(connection, LookupMessage(address), dispatch_get_main_queue(), ^(xpc_object_t response) {
+        xpc_object_t devices = DevicesFromReply(response);
+        answer(devices ? [[ClassicDeviceRecord alloc] initWithRecord:devices] : nil);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kSyncQueryTimeoutSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (answered) return;
+        fprintf(stderr, "Looking up device by address timed out after %lld s\n", kSyncQueryTimeoutSeconds);
+        answer(nil);
+    });
+}
+
+- (nullable ClassicDeviceRecord *)recordForAddress:(NSString *)address {
     xpc_object_t record = [self deviceRecordForAddress:address];
-    const uint8_t *bytes = record ? xpc_dictionary_get_uuid(record, "kCBMsgArgDeviceUUID") : NULL;
-    return bytes ? [[NSUUID alloc] initWithUUIDBytes:bytes] : nil;
+    return record ? [[ClassicDeviceRecord alloc] initWithRecord:record] : nil;
+}
+
+- (NSUUID *)lookupAddress:(NSString *)address {
+    return [self recordForAddress:address].device;
 }
 
 - (int64_t)linkStateForAddress:(NSString *)address {
-    xpc_object_t record = [self deviceRecordForAddress:address];
-    return record ? xpc_dictionary_get_int64(record, "kCBMsgArgInternalState") : -1;
+    ClassicDeviceRecord *record = [self recordForAddress:address];
+    return record ? record.linkState : -1;
 }
 
 - (uint8_t)rfcommChannelForService:(uint16_t)service16 address:(NSString *)address {
-    xpc_object_t record = [self deviceRecordForAddress:address];
-    xpc_object_t services = record ? xpc_dictionary_get_value(record, "kCBMsgArgServices") : NULL;
-    if (!services || xpc_get_type(services) != XPC_TYPE_ARRAY) return 0;
-    __block uint8_t channel = 0;
-    xpc_array_apply(services, ^bool(size_t index, xpc_object_t service) {
-        if (xpc_get_type(service) != XPC_TYPE_DICTIONARY) return true;
-        size_t length = 0;
-        const uint8_t *uuid = xpc_dictionary_get_data(service, "kCBMsgArgServiceUUID", &length);
-        int64_t rfcomm = xpc_dictionary_get_int64(service, "kCBMsgArgRFCOMMChannelID");
-        if (uuid && length == 2 && (uuid[0] << 8 | uuid[1]) == service16 && rfcomm > 0 && rfcomm < 31) {
-            channel = (uint8_t)rfcomm;
-            return false;
-        }
-        return true;
-    });
-    return channel;
+    return [[self recordForAddress:address] rfcommChannelForService:service16];
+}
+
+- (uint8_t)rfcommChannelForServiceUUID:(NSString *)uuidText address:(NSString *)address {
+    uint8_t wanted[16];
+    // Text that is no UUID is not worth a lookup
+    if (!WantedServiceUUID(uuidText, wanted)) return 0;
+    return [[self recordForAddress:address] rfcommChannelForServiceUUID:uuidText];
+}
+
+- (NSString *)rfcommServicesDescriptionForAddress:(NSString *)address {
+    return [self recordForAddress:address].rfcommServicesDescription ?: @"(none listed)";
 }
 
 - (void)connectDevice:(NSUUID *)device {
@@ -257,7 +396,8 @@ static xpc_object_t DeviceArgs(NSUUID *device) {
             int fd = result == 0 ? xpc_dictionary_dup_fd(args, "kCBMsgArgSocket") : -1;
             size_t serviceLength = 0;
             const uint8_t *service = xpc_dictionary_get_data(args, "kCBMsgArgServiceUUID", &serviceLength);
-            uint16_t service16 = service && serviceLength == 2 ? (uint16_t)(service[0] << 8 | service[1]) : 0;
+            // 16 bits, or 128 on the Bluetooth Base UUID: both name the service plugins may be kept off (kForbiddenServices)
+            uint16_t service16 = ServiceUUID16(service, serviceLength);
             if (handler) {
                 handler(result, (uint16_t)xpc_dictionary_get_int64(args, "kCBMsgArgMTU"), service16, fd);
             } else if (fd >= 0) {
