@@ -14,6 +14,8 @@ struct MenuContentView: View {
             SetupCard()
             if showsCard {
                 NowPlayingCard()
+                // Unified Controls card (plugin controls, button commands, and inline critical failure notice)
+                HeadsetPluginControlsSection()
             }
             DeviceList()
             OutputRow()

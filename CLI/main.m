@@ -123,6 +123,9 @@ static void PrintUsage(void) {
            "  bluebloom play <address|name> --system        Stream system-wide audio (Mac speakers muted meanwhile); Ctrl-C to stop\n"
            "  bluebloom play <address|name> --device        Stream the audio the virtual device receives (virtual device driver must be installed first); Ctrl-C to stop\n"
            "  bluebloom serve <address|name> [--system]     Resident: connect once, then take the headphones whenever they connect to this Mac by themselves; idle suspend; takes audio from the virtual device by default\n"
+           "  bluebloom send <address|name> channel:hex ... Send bytes to headphones connected to this Mac now, as they are, on an RFCOMM channel\n"
+           "                                                (1-30, or spp for the Serial Port service), e.g. spp:5A0006; logs what they answer\n"
+           "  bluebloom plugin <file.bbplugin> ...           Check plugin files (docs/plugins.md) and list their commands and controls\n"
            "  bluebloom codectest [--mtu bytes]             Without headphones: encode a 5 s test tone with each codec at each sample rate; report packet size, bitrate, encode time\n"
            "Codec options:\n"
            "  --codec codec-ID                                Prefer this codec (falls back by default priority if the headphones do not support it or it is unavailable)\n"
@@ -132,6 +135,11 @@ static void PrintUsage(void) {
            "  --sbc-xq                                        SBC with dual-channel high bitpool\n"
            "  --fixed-rate                                    SBC and AAC do not lower the bitrate automatically with the link\n"
            "  --max-rate sample-rate                          Maximum sample rate\n"
+           "Connect commands (probe, play, serve): bytes sent to the headphones as they are once their codecs have been read,\n"
+           "after which the codecs are read again:\n"
+           "  --connect-command channel:hex                   Send these bytes on an RFCOMM channel (1-30, or spp for the Serial Port\n"
+           "                                                  service), e.g. spp:5A0006002BA2010101B5EF; repeatable, sent in order\n"
+           "  --reconnect-after-commands                      Drop the link and connect again after the commands, before reading the codecs\n"
            "Experiments, off by default and none shown to prevent dropouts. A flag stays on for later runs of this tool:\n"
            "  --slow-abr                                      Always use slow adaptive bitrate recovery (automatic on 2.4 GHz Wi-Fi)\n"
            "  --test-suspend-after n                          Test harness: suspend n s after START, once (0 = off)\n"
@@ -186,6 +194,30 @@ static CodecOptions *OptionsFromArguments(NSArray<NSString *> *arguments) {
     options.sbcAdaptive = options.aacAdaptive = ![arguments containsObject:@"--fixed-rate"];
     options.maxSampleRate = [OptionValue(arguments, @"--max-rate") doubleValue];
     return options;
+}
+
+// --connect-command channel:hex (repeatable) and --reconnect-after-commands; nil without commands. A malformed command ends the
+// run: sending something other than what was meant to headphones is worse than not starting
+static HeadsetCommandPlan *CommandPlanFromArguments(NSArray<NSString *> *arguments) {
+    NSMutableArray<HeadsetCommand *> *commands = [NSMutableArray array];
+    for (NSUInteger i = 0; i + 1 < arguments.count; i++) {
+        if (![arguments[i] isEqualToString:@"--connect-command"]) continue;
+        HeadsetCommand *command = [HeadsetCommand commandFromSpec:arguments[i + 1]];
+        if (!command) {
+            fprintf(stderr, "--connect-command %s: expected channel:hex, the channel being 1-30 or spp, e.g. spp:5A0006\n", arguments[i + 1].UTF8String);
+            exit(64);
+        }
+        [commands addObject:command];
+    }
+    if (!commands.count) return nil;
+    HeadsetCommandPlan *plan = [HeadsetCommandPlan new];
+    plan.commands = commands;
+    BOOL reconnect = [arguments containsObject:@"--reconnect-after-commands"];
+    for (HeadsetCommand *command in commands) {
+        command.trigger = HeadsetCommandTriggerBeforeCodecSelection;
+        command.afterwards = reconnect ? HeadsetCommandAfterwardsReconnect : HeadsetCommandAfterwardsRereadCodecs;
+    }
+    return plan;
 }
 
 // Experiment switches are stored in this tool's own NSUserDefaults (BBExperiments), apart from the app's: a flag turns
@@ -466,6 +498,94 @@ int main(int argc, const char *argv[]) {
             BBLog(@"Disconnect %@: IOReturn 0x%08X", device.name, result);
             return result == kIOReturnSuccess ? 0 : 2;
         }
+        if ([command isEqualToString:@"send"] && arguments.count >= 4) {
+            IOBluetoothDevice *device = FindDevice(arguments[2]);
+            if (!device) {
+                BBLog(@"Device not found: %@", arguments[2]);
+                return 2;
+            }
+            NSMutableArray<HeadsetCommand *> *commands = [NSMutableArray array];
+            for (NSUInteger i = 3; i < arguments.count; i++) {
+                HeadsetCommand *item = [HeadsetCommand commandFromSpec:arguments[i]];
+                if (!item) {
+                    fprintf(stderr, "%s: expected channel:hex, the channel being 1-30 or spp, e.g. spp:5A0006\n", arguments[i].UTF8String);
+                    return 64;
+                }
+                item.trigger = HeadsetCommandTriggerButton;
+                [commands addObject:item];
+            }
+            [HeadsetCommandSender sendCommands:commands toAddress:device.addressString state:nil completion:^(NSDictionary<NSString *, NSNumber *> *outcomes) {
+                NSUInteger sent = 0;
+                for (HeadsetCommand *item in commands) {
+                    HeadsetCommandOutcome outcome = (HeadsetCommandOutcome)outcomes[item.identifier].integerValue;
+                    if (outcome == HeadsetCommandOutcomeSent || outcome == HeadsetCommandOutcomeOK) sent++;
+                }
+                BBLog(@"%lu of %lu command(s) sent", (unsigned long)sent, (unsigned long)commands.count);
+                // Leave time for the channel to close
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 700 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ exit(sent == commands.count ? 0 : 2); });
+            }];
+            CFRunLoopRun();
+            return 0;
+        }
+        if ([command isEqualToString:@"plugin"] && arguments.count >= 3) {
+            // Checks plugin files the way the app does when it installs them
+            int bad = 0;
+            for (NSUInteger i = 2; i < arguments.count; i++) {
+                NSString *error = nil;
+                NSData *data = [NSData dataWithContentsOfFile:arguments[i]];
+                HeadsetPlugin *plugin = data ? [HeadsetPlugin pluginFromData:data languages:@[@"en"] appVersion:nil error:&error] : nil;
+                if (!plugin) {
+                    printf("%s: refused: %s\n", arguments[i].UTF8String, (data ? error : @"cannot read the file").UTF8String);
+                    bad++;
+                    continue;
+                }
+                printf("%s: ok: \"%s\" %s (%s), format %ld, %lu command(s), %lu control(s)%s\n", arguments[i].UTF8String, plugin.name.UTF8String,
+                       plugin.version.UTF8String, plugin.identifier.UTF8String, (long)plugin.format, (unsigned long)plugin.commands.count,
+                       (unsigned long)plugin.controls.count,
+                       plugin.minAppVersion.length ? [NSString stringWithFormat:@", needs Blue Bloom %@", plugin.minAppVersion].UTF8String : "");
+                // What the file uses but does not declare: an older version would not know to refuse it
+                NSMutableArray<NSString *> *undeclared = [NSMutableArray array];
+                for (NSString *capability in plugin.usedCapabilities) {
+                    if (![plugin.requires containsObject:capability]) [undeclared addObject:capability];
+                }
+                if (plugin.format >= 3 && undeclared.count) {
+                    printf("  warning: uses %s without listing it in \"requires\"\n", [undeclared componentsJoinedByString:@", "].UTF8String);
+                }
+                for (NSString *name in [plugin.frames.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                    printf("  frame %-16s %s\n", name.UTF8String, plugin.frames[name].text.UTF8String);
+                }
+                for (HeadsetCommand *item in plugin.commands) {
+                    printf("  %-22s %s, %lu step(s), to %s%s%s\n", [HeadsetCommand nameOfTrigger:item.trigger].UTF8String,
+                           item.name.length ? item.name.UTF8String : "(unnamed)", (unsigned long)item.steps.count, item.target.UTF8String,
+                           item.provides.length ? [NSString stringWithFormat:@", sets \"%@\"", item.provides].UTF8String : "",
+                           item.importance == HeadsetCommandImportanceCritical ? ", critical" : "");
+                    if (item.firstPayload) printf("    sends %s\n", [HeadsetCommand hexFromData:item.firstPayload].UTF8String);
+                }
+                // Each control with the bytes its values are written as, so an author can compare them with captured frames
+                for (HeadsetControl *control in plugin.controls) {
+                    printf("  control %-14s %s \"%s\", %s%s\n", control.identifier.UTF8String, [HeadsetControl nameOfKind:control.kind].UTF8String,
+                           control.name.UTF8String, control.sync == HeadsetControlSyncQuery ? "read by query" : "write only",
+                           control.provides.length ? [NSString stringWithFormat:@", sets \"%@\"", control.provides].UTF8String : "");
+                    NSMutableArray *values = [NSMutableArray array];
+                    if (control.isNumeric) {
+                        [values addObjectsFromArray:@[@(control.minimum), @(control.maximum)]];
+                    } else {
+                        for (HeadsetControlOption *option in control.options) [values addObject:option.value];
+                    }
+                    for (id value in control.write ? values : @[]) {
+                        NSString *problem = nil;
+                        HeadsetCommand *write = [control writeCommandForValue:value error:&problem];
+                        printf("    %-16s %s\n", [control describeValue:value].UTF8String,
+                               write ? [HeadsetCommand hexFromData:write.firstPayload].UTF8String : problem.UTF8String);
+                    }
+                    HeadsetCommand *query = control.queryCommand;
+                    if (query) printf("    query            %s\n", [HeadsetCommand hexFromData:query.firstPayload].UTF8String);
+                    HeadsetCommand *action = control.actionCommand;
+                    if (action.firstPayload) printf("    action           %s\n", [HeadsetCommand hexFromData:action.firstPayload].UTF8String);
+                }
+            }
+            return bad ? 1 : 0;
+        }
         BOOL probe = [command isEqualToString:@"probe"];
         BOOL serve = [command isEqualToString:@"serve"];
         if ((!probe && !serve && ![command isEqualToString:@"play"]) || arguments.count < 3) {
@@ -482,11 +602,13 @@ int main(int argc, const char *argv[]) {
             return 2;
         }
         CodecOptions *options = OptionsFromArguments(arguments);
+        HeadsetCommandPlan *commandPlan = CommandPlanFromArguments(arguments);
         ApplyExperimentArguments(arguments);
         if (serve) {
             // Resident: connect once, then take the headphones whenever they connect by themselves (StreamController never retries on its own); takes audio from the virtual device by default, --system captures system-wide audio instead
             StreamController *controller = [[StreamController alloc] initWithDevice:device virtualDevice:![arguments containsObject:@"--system"]];
             controller.optionsProvider = ^CodecOptions *{ return options; };
+            controller.commandPlanProvider = ^HeadsetCommandPlan *{ return commandPlan; };
             if ([arguments containsObject:@"--system"]) SyncVolume(controller);
             signal(SIGINT, SIG_IGN);
             dispatch_source_t interrupt = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_main_queue());
@@ -506,6 +628,7 @@ int main(int argc, const char *argv[]) {
                                                    systemAudio:[arguments containsObject:@"--system"]];
         source.useVirtualDevice = [arguments containsObject:@"--device"];
         source.options = options;
+        source.commandPlan = commandPlan;
         if ([arguments containsObject:@"--system"]) SyncVolume(source);
         signal(SIGINT, SIG_IGN);
         dispatch_source_t interrupt = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_main_queue());

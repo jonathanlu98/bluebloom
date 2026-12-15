@@ -8,6 +8,7 @@
 #import <Foundation/Foundation.h>
 #import <IOBluetooth/IOBluetooth.h>
 #import "A2DPSource.h"
+#import "HeadsetControls.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -25,9 +26,16 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation, BOOL soundPlaying);
 // Set the headphones volume via AVRCP; returns NO when there is no AVRCP channel
 - (BOOL)setRemoteVolume:(int)volume;
+// Gracefully closes any open RFCOMM headset command channel on the active session without ending audio (e.g. before sleep)
+- (void)closeCommandLink;
 
 // Called before each session starts to provide the codec options for these headphones; default options are used if unset
 @property (nonatomic, copy, nullable) CodecOptions *_Nonnull (^optionsProvider)(void);
+// Called before each session starts to provide the commands for these headphones (see A2DPSource.commandPlan); nil or an
+// empty plan runs nothing. A session that starts by itself within half a minute of commands sent while connecting does not
+// send those again, so commands that make the headphones drop and reconnect cannot loop. The commands for the moment before
+// Blue Bloom gives the headphones up are run by stopWithCompletion:
+@property (nonatomic, copy, nullable) HeadsetCommandPlan *_Nullable (^commandPlanProvider)(void);
 // Called when the headphones' capabilities are known (see A2DPSource.capabilitiesHandler); returning NO hands the headphones back to macOS
 @property (nonatomic, copy, nullable) BOOL (^capabilitiesHandler)(NSArray<RemoteCodec *> *codecs);
 // The AVRCP channel is held by macOS, so volume cannot be handed to the headphones' amplifier (see A2DPSource.remoteControlBlockedHandler)
@@ -36,6 +44,36 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^codecLimitHandler)(CodecID codec, double maxKbps);
 // Change codec options while streaming (without disconnecting the headphones; closes and reconfigures the stream if needed)
 - (void)updateOptions:(CodecOptions *)options NS_SWIFT_NAME(updateOptions(_:));
+// Runs commands now (a button in the app, a moment only the app knows): through the session when it has the headphones,
+// otherwise on a connection of its own, which also reaches headphones left to macOS; systemState is then what the commands'
+// conditions are checked against. completion (main queue): outcomes by command identifier
+- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands systemState:(nullable HeadsetState *)state
+          completion:(nullable void (^)(NSDictionary<NSString *, NSNumber *> *outcomes))completion;
+// The same with a report per command
+- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands systemState:(nullable HeadsetState *)state
+    reportCompletion:(nullable void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *reports))completion
+    NS_SWIFT_NAME(send(_:systemState:reportCompletion:));
+// How a command the session ran by itself went (main queue), by its identifier; set before start
+@property (nonatomic, copy, nullable) void (^commandOutcomeHandler)(NSString *identifier, HeadsetCommandOutcome outcome);
+// The same in detail (failure, bytes written and received), for the app's log of what commands did (main queue); set before
+// start. Only reports: what runs and how is up to the session. Only for what the session ran of its own accord: commands given
+// to sendCommands are reported to their completion alone
+@property (nonatomic, copy, nullable) void (^commandReportHandler)(NSString *identifier, HeadsetCommandReport *report);
+// The controls of these headphones (HeadsetControls.h): their writes and reads go through sendCommands, one at a time, and
+// their state follows the link (ready when a session has chosen a codec, or systemLinkReady; lost when the session ends or
+// systemLinkLost). Set its controls when the plugins switched on change
+@property (nonatomic, readonly) HeadsetControlChannel *controlChannel;
+// Failures of automatic commands and control operations of these headphones; a critical command whose retries ran out
+// does not run automatically again on the same connection
+@property (nonatomic, readonly) HeadsetHealthMonitor *healthMonitor;
+// Headphones that macOS has are ready for controls (the app's systemConnected moment), or gone from it (disconnected, no
+// longer the current headphones, no longer left to macOS). Ready counts once per connection: calling it again does nothing
+// until systemLinkLost
+- (void)systemLinkReady;
+- (void)systemLinkLost;
+// The commands for these headphones changed (one switched off, a plugin switched on, off or moved): the running session
+// takes the plan anew from commandPlanProvider for its later moments and its reports
+- (void)refreshCommandPlan;
 // Desired sample rate (the source track's sample rate or a value fixed by the user); 0 means unspecified
 @property (nonatomic) double desiredSampleRate;
 
@@ -68,6 +106,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)connectNow;
 // End the current session (close the stream, hand the headphones back to macOS), then call completion
 - (void)stopWithCompletion:(nullable dispatch_block_t)completion;
+// The same, running these commands first when the session has the headphones (the app's commands for being switched off or
+// quitting), in one round with the plan's commands for giving the headphones up: one time limit for all
+// (HeadsetCommandLeaveBudgetSeconds), and what several of them would do alike is done once
+- (void)stopAfterCommands:(NSArray<HeadsetCommand *> *)commands completion:(nullable dispatch_block_t)completion;
 // Hand the headphones to macOS for now (the app uses it while a call needs their microphone): the session drops the link and
 // asks bluetoothd to connect them as usual (A2DPSource handToSystemWithReason:), then the controller keeps running in
 // LinkStatusSystem and does not take them over again until connectNow. NO, doing nothing, when no session holds them

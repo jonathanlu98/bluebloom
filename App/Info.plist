@@ -42,6 +42,48 @@
 	<!-- Shown only in the menu bar, not in the Dock -->
 	<key>LSUIElement</key>
 	<true/>
+	<!-- Plugin files (docs/plugins.md): JSON under an extension of their own, so that opening one installs it instead of
+	     showing its text. The type name is localized in InfoPlist.xcstrings under the text given here; the icon is
+	     Resources/PluginDocument.icns (App/DocumentIcon/render.sh) -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>app.bluebloom.plugin</string>
+			<key>UTTypeDescription</key>
+			<string>Blue Bloom Plugin</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>PluginDocument</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>bbplugin</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Blue Bloom Plugin</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>CFBundleTypeIconFile</key>
+			<string>PluginDocument</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>app.bluebloom.plugin</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Blue Bloom connects to your Bluetooth headphones to stream audio with high-quality codecs such as LDAC and aptX.</string>
 	<key>NSAppleEventsUsageDescription</key>
