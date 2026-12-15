@@ -121,6 +121,8 @@ static const NSUInteger kConfigureRetries = 3;
 // Number of resends and interval when OPEN returns 0x31
 static const NSUInteger kOpenRetries = 5;
 static const double kOpenRetryInterval = 0.3;
+// Grace window for waiting on bluetoothd's RFCOMM close confirmation before dropping the ACL or tearing down
+static const double kRFCOMMGracefulCloseTimeout = 0.15;
 
 
 static NSString *SignalName(uint8_t signal) {
@@ -239,6 +241,23 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     NSUInteger _avrcpAttempts;
     NSUInteger _avrcpBusyStreak;
     NSMutableDictionary<NSNumber *, NSNumber *> *_handsfreeRefusals;
+
+    ClassicSession *_commandSession;
+    HeadsetCommandLink *_commandLink;   // Its channel stays open for all the commands of this session
+    HeadsetCommandRunner *_commandRunner;
+    dispatch_block_t _abortCommandRunner;   // Settles an in-flight queued command batch cleanly without starting the next (e.g. before sleep)
+    BOOL _commandsDone;             // The connect commands were run (or tried) in this session; they are not run again
+    BOOL _commandPhase;             // From the start of the connect commands until the codecs have been read again
+    BOOL _systemFirstRound;         // The next round lets macOS connect first like round 1 (reconnectAfterCommands)
+    NSArray<HeadsetCommand *> *_connectCommands;    // The plan's commands run before a codec is chosen
+    NSArray<HeadsetCommand *> *_connectRun;         // Those being run now: all of them, or the ones being tried again
+    NSMutableDictionary<NSString *, NSNumber *> *_connectOutcomes;   // By command identifier
+    NSMutableDictionary<NSString *, HeadsetCommandReport *> *_connectReports;   // The runners' reports of them
+    NSMutableDictionary<NSString *, NSNumber *> *_connectTries;      // Runs repeated because the success condition did not hold
+    BOOL _connectSettled;           // The connect commands' outcomes are final and reported
+    BOOL _reconnectedForCommands;   // The link was dropped and made again after the connect commands
+    // Commands asked for outside the connect phase (streaming start, buttons), waiting their turn: @[commands, completion or NSNull]
+    NSMutableArray<NSArray *> *_queuedCommands;
 
     SourceState _state;
     BOOL _wasConnected;
@@ -372,6 +391,16 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     return text;
 }
 
+BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *productID) {
+    IOBluetoothSDPServiceRecord *record = [device getServiceRecordForUUID:[IOBluetoothSDPUUID uuid16:kBluetoothSDPUUID16ServiceClassPnPInformation]];
+    NSNumber *vendor = [[record getAttributeDataElement:0x0201] getNumberValue];
+    NSNumber *product = [[record getAttributeDataElement:0x0202] getNumberValue];
+    if (!vendor || !product) return NO;
+    if (vendorID) *vendorID = vendor.unsignedShortValue;
+    if (productID) *productID = product.unsignedShortValue;
+    return YES;
+}
+
 - (NSUUID *)deviceIdentifier {
     return _uuid;
 }
@@ -440,6 +469,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     // keeps macOS from getting the AVRCP channel
     _avrcpSession = [[ClassicSession alloc] initWithLabel:@"AVRCP session"];
     watchSession(_avrcpSession, NO);
+    _connectCommands = [_commandPlan commandsForTrigger:HeadsetCommandTriggerBeforeCodecSelection];
+    _connectOutcomes = [NSMutableDictionary dictionary];
+    _connectReports = [NSMutableDictionary dictionary];
+    _connectTries = [NSMutableDictionary dictionary];
+    _queuedCommands = [NSMutableArray array];
+    // Always there, not only with commands in the plan: a button may ask for commands at any time (sendCommands:completion:)
+    _commandSession = [[ClassicSession alloc] initWithLabel:@"command session"];
+    watchSession(_commandSession, NO);
+    if (_commandPlan.commands.count) {
+        BBLog(@"Headset commands for these headphones: %lu, of which %lu before a codec is chosen", (unsigned long)_commandPlan.commands.count,
+            (unsigned long)_connectCommands.count);
+    }
     if (_handsfreeChannel) {
         BBLog(@"Headphones' HFP service is on RFCOMM channel %u, grabbing it while connecting", _handsfreeChannel);
     } else {
@@ -459,6 +500,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         [self stopWithReason:@"bluetoothd cannot find this device" exitCode:2];
         return;
     }
+    _commandLink = [[HeadsetCommandLink alloc] initWithSession:_commandSession device:_uuid address:_address];
     uint8_t listed = [_raceSessions[0] rfcommChannelForService:kBluetoothSDPUUID16ServiceClassHandsFree address:address];
     if (listed && listed != _handsfreeChannel) {
         if (_handsfreeChannel) {
@@ -528,7 +570,9 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     BBLog(@"Round %lu/%lu: connecting and grabbing the signaling channel", (unsigned long)_round, (unsigned long)kRaceRounds);
     [self reportStatus:LinkStatusConnecting];
-    if (_round == 1 && pageDelay == 0) {
+    BOOL systemFirst = _round == 1 || _systemFirstRound;
+    _systemFirstRound = NO;
+    if (systemFirst && pageDelay == 0) {
         int64_t linkState = [_raceSessions[0] linkStateForAddress:_address];
         if (linkState == 2 && [_audioGuard systemHasHeadphonesDevice] && !(_relinking && ![_audioGuard systemHasHeadphonesMusicOutput])) {
             // macOS has the headphones' audio on the current link: requests on it while macOS holds it only get stuck or
@@ -606,9 +650,14 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 }
 
 - (void)forceSystemOffLink:(NSUInteger)generation {
-    _takeoverTicks = mach_absolute_time();
-    [_raceSessions[0] cancelConnection:_uuid];
-    [self takeOverWhenSystemGone:generation];
+    __weak typeof(self) weakSelf = self;
+    [self closeRFCOMMChannelsThen:^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_stopping || generation != strongSelf->_takeoverGeneration || strongSelf->_state != SourceStateReconnecting) return;
+        strongSelf->_takeoverTicks = mach_absolute_time();
+        [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];
+        [strongSelf takeOverWhenSystemGone:generation];
+    }];
 }
 
 - (void)takeOverWhenSystemGone:(NSUInteger)generation {
@@ -702,10 +751,16 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     BBLog(@"Round %lu failed (%@), forcing a disconnect and retrying", (unsigned long)_round, reason);
     _state = SourceStateReconnecting;
+    [self dropQueuedCommands];
     [self resetHandsfree];
     [self resetAvrcp];
-    [_raceSessions[0] cancelConnection:_uuid];
-    [self startRoundAfterDisconnect:0];
+    __weak typeof(self) weakSelf = self;
+    [self closeRFCOMMChannelsThen:^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_stopping || strongSelf->_state != SourceStateReconnecting) return;
+        [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];
+        [strongSelf startRoundAfterDisconnect:0];
+    }];
 }
 
 - (void)startRoundAfterDisconnect:(int)checks {
@@ -766,6 +821,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 - (void)handsfreeTick {
     if (!_handsfreeSession.ready || _handsfreeSession.rfcommInFlight || _gateway || _handsfreeLost || _stopping) return;
     if (_state == SourceStateIdle || _state == SourceStateReconnecting) return;
+    // One RFCOMM request to the headphones at a time: the connect commands open a channel of their own
+    if (_commandRunner) return;
     // On a link taken over in place macOS's HFP is already closed and nothing competes, so request it right after signaling
     // instead of after the media channel opens (the headphones would otherwise be left without HFP for seconds)
     if ([self settingUpStream] && !(_inPlace && _state == SourceStateSignalReady)) return;
@@ -1029,7 +1086,12 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         return;
     }
     BBLog(@"The headphones closed every channel but their link is still up (as when they power off), releasing it");
-    [_raceSessions[0] cancelConnection:_uuid];
+    __weak typeof(self) weakSelf = self;
+    [self closeRFCOMMChannelsThen:^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_stopping || strongSelf->_state != SourceStateConnecting) return;
+        [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];
+    }];
 }
 
 - (void)signalTick {
@@ -1109,6 +1171,12 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     _signal.closedHandler = ^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
+        if (strongSelf->_commandPhase) {
+            // Headphones that take a setting by restarting their audio connections (reported for HUAWEI FreeBuds Pro 4 by
+            // OpenFreebuds): connect again and read the codecs then
+            [strongSelf reconnectAfterCommands:@"the signaling channel was closed after the connect commands"];
+            return;
+        }
         if (strongSelf->_state == SourceStateSignalReady && strongSelf->_endpoints.count == 0) {
             [strongSelf abandonSignal:@"channel closed before DISCOVER"];
             return;
@@ -1122,8 +1190,9 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     // media channel (observed: closed shortly after); if DISCOVER gets no answer, give it up and keep grabbing
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         typeof(self) strongSelf = weakSelf;
+        // Not while the codecs are read a second time after connect commands: that channel has already answered once
         if (strongSelf && !strongSelf->_stopping && strongSelf->_state == SourceStateSignalReady && strongSelf->_endpoints.count == 0 &&
-            strongSelf->_signalSession == session) {
+            strongSelf->_signalSession == session && !strongSelf->_commandPhase) {
             [strongSelf abandonSignal:@"no response to DISCOVER within 1.5 s"];
         }
     });
@@ -1218,6 +1287,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self->_pendingReply && self->_pendingSequence == sequence) {
             self->_pendingReply = nil;
+            if (self->_commandPhase) {
+                // The headphones may be restarting their audio side to apply what the commands set
+                [self reconnectAfterCommands:[NSString stringWithFormat:@"no response to %@ after the connect commands", SignalName(signal)]];
+                return;
+            }
             [self stopWithReason:[NSString stringWithFormat:@"No response to %@ within %.1f s", SignalName(signal), timeout] exitCode:exitCode];
         }
     });
@@ -1361,6 +1435,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             _suspendedTicks = mach_absolute_time();
             [self reportStatus:LinkStatusIdle];
             BBLog(@"Headphones suspended the stream (SUSPEND); waiting for START or new playback");
+            [self runTrigger:HeadsetCommandTriggerStreamPause];
             break;
         }
         case kSigClose:
@@ -1525,6 +1600,20 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     _remoteCodecs = codecs;
     BBLog(@"Result: the headphones declare %@", names.count ? [names componentsJoinedByString:@", "] : @"(no audio Sink endpoint)");
+    if (_connectCommands.count && !_commandsDone) {
+        [self runConnectCommands];
+        return;
+    }
+    if (_commandsDone && !_connectSettled) {
+        [self connectCommandsSettled];
+        return;
+    }
+    _commandPhase = NO;
+    [self capabilitiesReady];
+}
+
+- (void)capabilitiesReady {
+    NSArray<RemoteCodec *> *codecs = _remoteCodecs;
     if (_mode == SourceModeProbe) {
         [self stopWithReason:@"Probe complete" exitCode:0];
         return;
@@ -1550,6 +1639,396 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) strongSelf = weakSelf;
         if (strongSelf && !strongSelf->_stopping && strongSelf->_state == SourceStateSignalReady) [strongSelf configure];
+    });
+}
+
+#pragma mark Connect commands
+
+// How long the commands wait for an HFP channel request of ours that is still unanswered (one RFCOMM request at a time)
+static const double kCommandQuietWaitSeconds = 1.5;
+// Time allowed for the commands as a whole, on top of the waits they ask for: opening the channels (HeadsetCommandRunner gives
+// each up after 4 s) and a command session that lost bluetoothd and will never run them
+static const double kCommandBudgetSeconds = 10;
+
+// What is known about this connection, for the commands' conditions
+- (HeadsetState *)commandState {
+    HeadsetState *state = [HeadsetState new];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (RemoteCodec *codec in _remoteCodecs) [names addObject:codec.name];
+    state.offeredCodecs = names;
+    state.codecInUse = _state >= SourceStateConfigured ? _codec.displayName : nil;
+    state.throughBlueBloom = YES;
+    return state;
+}
+
+// Outcomes, with the runner's reports where they say the same; where the outcome was decided afterwards (a success condition
+// checked once the codecs were read again) the report says so
+- (void)reportOutcomes:(NSDictionary<NSString *, NSNumber *> *)outcomes reports:(nullable NSDictionary<NSString *, HeadsetCommandReport *> *)reports {
+    for (NSString *identifier in outcomes) {
+        HeadsetCommandOutcome outcome = (HeadsetCommandOutcome)outcomes[identifier].integerValue;
+        if (_commandOutcomeHandler) _commandOutcomeHandler(identifier, outcome);
+        if (!_commandReportHandler) continue;
+        HeadsetCommandReport *report = reports[identifier];
+        if (!report || report.outcome != outcome) {
+            HeadsetFailureKind failure = HeadsetFailureNone;
+            if (outcome == HeadsetCommandOutcomeFailed) failure = report.failure != HeadsetFailureNone ? report.failure : HeadsetFailureSuccessNotMet;
+            report = [HeadsetCommandReport reportWithOutcome:outcome failure:failure detail:report.detail sent:report.sent reply:report.reply attempts:report.attempts];
+        }
+        _commandReportHandler(identifier, report);
+    }
+}
+
+// The plan's commands for linkReady (and reconnected, on a reconnection), then the controls are told
+- (void)linkReady {
+    [self runTrigger:HeadsetCommandTriggerLinkReady];
+    if (_reconnection) [self runTrigger:HeadsetCommandTriggerReconnected];
+    if (_linkReadyHandler) _linkReadyHandler();
+}
+
+// The first codec query proved the signaling channel real (a fake one never answers DISCOVER, see abandonSignal) and shows in the
+// log what the headphones offered before the commands
+- (void)runConnectCommands {
+    _commandsDone = YES;
+    _commandPhase = YES;
+    [self runConnectCommandsNow:_connectCommands];
+}
+
+- (void)runConnectCommandsNow:(NSArray<HeadsetCommand *> *)commands {
+    _connectRun = commands;
+    BBLog(@"Running %lu headset command(s) before settling on a codec", (unsigned long)commands.count);
+    // What the headphones list, for the log: looked up without holding up the main queue
+    [_raceSessions[0] lookupRecordForAddress:_address completion:^(ClassicDeviceRecord *record) {
+        BBLog(@"The headphones' RFCOMM services: %@", record ? record.rfcommServicesDescription : @"(bluetoothd did not say)");
+    }];
+    HeadsetCommandRunner *runner = [[HeadsetCommandRunner alloc] initWithLink:_commandLink commands:commands];
+    // Whether a command did what it promises shows only once the codecs have been read again (connectCommandsSettled)
+    runner.leavesSuccessToOwner = YES;
+    __weak typeof(self) weakSelf = self;
+    runner.stateProvider = ^HeadsetState *{ return [weakSelf commandState] ?: [HeadsetState new]; };
+    _commandRunner = runner;
+    [self startConnectCommandsWhenQuiet:mach_absolute_time()];
+}
+
+- (void)startConnectCommandsWhenQuiet:(uint64_t)since {
+    if (_stopping || !_commandPhase || !_commandRunner) return;
+    __weak typeof(self) weakSelf = self;
+    if (_handsfreeSession.rfcommInFlight && BBTicksToSeconds(mach_absolute_time() - since) < kCommandQuietWaitSeconds) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [weakSelf startConnectCommandsWhenQuiet:since]; });
+        return;
+    }
+    HeadsetCommandRunner *runner = _commandRunner;
+    double budget = kCommandBudgetSeconds;
+    for (HeadsetCommand *command in _connectRun) budget += command.longestSeconds + command.delay;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(budget * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_commandRunner != runner) return;
+        BBLog(@"Headset commands not finished after %.0f s, going on without the rest", budget);
+        NSUInteger sent = runner.sent;
+        [strongSelf->_connectOutcomes addEntriesFromDictionary:runner.outcomes];
+        [strongSelf->_connectReports addEntriesFromDictionary:runner.reports];
+        [runner cancel];
+        [strongSelf connectCommandsFinished:sent];
+    });
+    [runner runWithCompletion:^(NSUInteger sent) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_commandRunner != runner) return;
+        [strongSelf->_connectOutcomes addEntriesFromDictionary:runner.outcomes];
+        [strongSelf->_connectReports addEntriesFromDictionary:runner.reports];
+        [strongSelf connectCommandsFinished:sent];
+    }];
+}
+
+- (void)connectCommandsFinished:(NSUInteger)sent {
+    _commandRunner = nil;
+    if (_stopping || !_commandPhase) return;
+    // Commands asked for meanwhile go next; with a reconnect ahead they are dropped there (reconnectAfterCommands)
+    dispatch_async(dispatch_get_main_queue(), ^{ [self sendQueuedCommandsWhenQuiet:mach_absolute_time()]; });
+    if (!sent) {
+        BBLog(@"No headset command was sent, going on with the codecs found");
+        [self connectCommandsSettled];
+        return;
+    }
+    _connectCommandsSentTicks = mach_absolute_time();
+    // What the commands that ran ask for: a reconnect if any does, else a new codec query if any does
+    BOOL reconnect = NO, reread = NO;
+    for (HeadsetCommand *command in _connectRun) {
+        NSNumber *outcome = _connectOutcomes[command.identifier];
+        if (outcome && outcome.integerValue == HeadsetCommandOutcomeNotRun) continue;
+        if (command.afterwards == HeadsetCommandAfterwardsReconnect) reconnect = YES;
+        else if (command.afterwards == HeadsetCommandAfterwardsRereadCodecs) reread = YES;
+    }
+    if (reconnect && !_reconnectedForCommands) {
+        [self reconnectAfterCommands:@"as the commands ask"];
+        return;
+    }
+    if (!reread) {
+        [self connectCommandsSettled];
+        return;
+    }
+    if (!_signal || _state != SourceStateSignalReady) return;
+    BBLog(@"Headset commands sent (%lu), reading the headphones' codecs again", (unsigned long)sent);
+    [_endpoints removeAllObjects];
+    [self discover];
+}
+
+// The codecs are known as they are after the commands: check what the commands promised, run again those that may be, and
+// go on connecting whatever came of them (commands never stand in the way of a connection)
+- (void)connectCommandsSettled {
+    if (_stopping || _connectSettled) return;
+    HeadsetState *state = [self commandState];
+    NSMutableArray<HeadsetCommand *> *again = [NSMutableArray array];
+    double interval = 0;
+    for (HeadsetCommand *command in _connectRun) {
+        NSString *identifier = command.identifier;
+        NSNumber *outcome = _connectOutcomes[identifier];
+        if (!outcome || !command.success) continue;
+        if (outcome.integerValue == HeadsetCommandOutcomeNotRun || outcome.integerValue == HeadsetCommandOutcomeFailed) continue;
+        if ([command.success holdsIn:state]) {
+            _connectOutcomes[identifier] = @(HeadsetCommandOutcomeOK);
+            continue;
+        }
+        NSUInteger tries = _connectTries[identifier].unsignedIntegerValue;
+        // Not after a reconnect: running it again would ask for another one
+        if (tries < MIN(command.retries, HeadsetCommandMaxRetries) && command.afterwards == HeadsetCommandAfterwardsRereadCodecs &&
+            !_reconnectedForCommands && _commandPhase && _signal && _state == SourceStateSignalReady) {
+            _connectTries[identifier] = @(tries + 1);
+            [again addObject:command];
+            // Its backoff and ±20 % jitter, as the runner waits between the runs of a command
+            double delay = [command retryDelayBefore:tries + 1 jitter:(double)arc4random_uniform(2001) / 1000.0 - 1];
+            interval = MAX(interval, delay);
+            BBLog(@"Headset command \"%@\": its success condition %@ does not hold yet, trying again in %.2f s (retry %lu of %lu)", command.name,
+                command.success.summary, delay, (unsigned long)tries + 1, (unsigned long)command.retries);
+        } else {
+            _connectOutcomes[identifier] = @(HeadsetCommandOutcomeFailed);
+            BBLog(@"Headset command \"%@\": failed, its success condition %@ does not hold", command.name, command.success.summary);
+        }
+    }
+    if (again.count) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf || strongSelf->_stopping || !strongSelf->_commandPhase || strongSelf->_commandRunner) return;
+            [strongSelf runConnectCommandsNow:again];
+        });
+        return;
+    }
+    _connectSettled = YES;
+    _commandPhase = NO;
+    [self reportOutcomes:_connectOutcomes reports:_connectReports];
+    [self capabilitiesReady];
+}
+
+// The plan's commands for a moment other than connecting: queued behind whatever is under way, nothing waits for them
+- (void)runTrigger:(HeadsetCommandTrigger)trigger {
+    NSArray<HeadsetCommand *> *commands = [_commandPlan commandsForTrigger:trigger];
+    if (commands.count && _automaticCommandFilter) commands = _automaticCommandFilter(commands);
+    if (!commands.count || _stopping) return;
+    BBLog(@"%@: running %lu headset command(s)", [HeadsetCommand nameOfTrigger:trigger], (unsigned long)commands.count);
+    [self sendCommands:commands automatic:YES reportCompletion:nil];
+}
+
+- (void)sendAutomaticCommands:(NSArray<HeadsetCommand *> *)commands completion:(void (^)(NSDictionary<NSString *, NSNumber *> *))completion {
+    [self sendCommands:commands automatic:YES reportCompletion:completion ? ^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
+        completion([HeadsetCommandReport outcomesOf:reports]);
+    } : nil];
+}
+
+- (BOOL)ranWhileConnecting:(HeadsetCommand *)command {
+    for (HeadsetCommand *ran in _connectCommands) {
+        NSNumber *outcome = _connectOutcomes[ran.identifier];
+        if (!outcome || outcome.integerValue == HeadsetCommandOutcomeNotRun || outcome.integerValue == HeadsetCommandOutcomeFailed) continue;
+        if ([ran sameActionAs:command]) return YES;
+    }
+    return NO;
+}
+
+- (BOOL)canSendCommands {
+    return _commandSession && !_stopping && _state >= SourceStateSignalReady;
+}
+
+- (BOOL)isStopping {
+    return _stopping;
+}
+
+// Every command of a batch as "not run", and why: what its completion gets when nothing concluded
+static NSMutableDictionary<NSString *, HeadsetCommandReport *> *NotRunReports(NSArray<HeadsetCommand *> *commands, HeadsetFailureKind why) {
+    NSMutableDictionary<NSString *, HeadsetCommandReport *> *reports = [NSMutableDictionary dictionary];
+    for (HeadsetCommand *command in commands) {
+        if (command.identifier.length) {
+            reports[command.identifier] = [HeadsetCommandReport reportWithOutcome:HeadsetCommandOutcomeNotRun failure:why detail:nil sent:nil reply:nil attempts:0];
+        }
+    }
+    return reports;
+}
+
+- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands completion:(void (^)(NSDictionary<NSString *, NSNumber *> *))completion {
+    [self sendCommands:commands reportCompletion:completion ? ^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
+        completion([HeadsetCommandReport outcomesOf:reports]);
+    } : nil];
+}
+
+- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands reportCompletion:(void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion {
+    [self sendCommands:commands automatic:NO reportCompletion:completion];
+}
+
+// automatic: the session runs them of its own accord (its moments, the plan's commands for leaving), and reports them through
+// its handlers; otherwise the caller hears of them in completion only (a button, a control, Test Now, the app's moments), so
+// nothing is reported twice
+- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands automatic:(BOOL)automatic
+    reportCompletion:(void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion {
+    if (!commands.count || !self.canSendCommands) {
+        if (commands.count) BBLog(@"Headset commands not sent: the headphones are not connected");
+        NSDictionary *reports = NotRunReports(commands, HeadsetFailureNotConnected);
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(reports); });
+        return;
+    }
+    [_queuedCommands addObject:@[[[NSArray alloc] initWithArray:commands copyItems:YES], completion ? [completion copy] : NSNull.null, @(automatic)]];
+    [self sendQueuedCommandsWhenQuiet:mach_absolute_time()];
+}
+
+// One batch at a time, after the connect commands and any HFP channel request of ours that is still unanswered
+- (void)sendQueuedCommandsWhenQuiet:(uint64_t)since {
+    if (_stopping || _commandRunner || !_queuedCommands.count) return;
+    __weak typeof(self) weakSelf = self;
+    if (_handsfreeSession.rfcommInFlight && BBTicksToSeconds(mach_absolute_time() - since) < kCommandQuietWaitSeconds) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [weakSelf sendQueuedCommandsWhenQuiet:since]; });
+        return;
+    }
+    NSArray *batch = _queuedCommands[0];
+    [_queuedCommands removeObjectAtIndex:0];
+    NSArray<HeadsetCommand *> *commands = batch[0];
+    void (^completion)(NSDictionary<NSString *, HeadsetCommandReport *> *) = batch[1] == NSNull.null ? nil : batch[1];
+    BOOL automatic = [batch[2] boolValue];
+    HeadsetCommandRunner *runner = [[HeadsetCommandRunner alloc] initWithLink:_commandLink commands:commands];
+    runner.stateProvider = ^HeadsetState *{ return [weakSelf commandState] ?: [HeadsetState new]; };
+    _commandRunner = runner;
+    __block BOOL finished = NO;
+    __block HeadsetFailureKind notRun = HeadsetFailureNotConnected;
+    void (^finish)(BOOL) = ^(BOOL drainQueue) {
+        if (finished) return;
+        finished = YES;
+        NSMutableDictionary<NSString *, HeadsetCommandReport *> *reports = NotRunReports(commands, notRun);
+        [reports addEntriesFromDictionary:runner.reports];
+        [runner cancel];
+        typeof(self) strongSelf = weakSelf;
+        if (strongSelf && strongSelf->_commandRunner == runner) {
+            strongSelf->_commandRunner = nil;
+            strongSelf->_abortCommandRunner = nil;
+        }
+        if (automatic) [strongSelf reportOutcomes:[HeadsetCommandReport outcomesOf:reports] reports:reports];
+        if (completion) completion(reports);
+        if (drainQueue) [strongSelf sendQueuedCommandsWhenQuiet:mach_absolute_time()];
+    };
+    _abortCommandRunner = ^{ finish(NO); };
+    double budget = kCommandBudgetSeconds;
+    for (HeadsetCommand *command in commands) budget += command.longestSeconds + command.delay;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(budget * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (finished) return;
+        BBLog(@"Headset commands not finished after %.0f s, giving up on the rest", budget);
+        notRun = HeadsetFailureBudgetExceeded;
+        finish(YES);
+    });
+    [runner runWithCompletion:^(NSUInteger sent) { finish(YES); }];
+}
+
+- (void)closeCommandLink {
+    // Stop any queued or in-flight command batch first so a pending retry or async open callback cannot reopen RFCOMM as
+    // macOS enters sleep, while settling the active batch's completion cleanly
+    [self dropQueuedCommands];
+    if (_abortCommandRunner) {
+        dispatch_block_t abort = _abortCommandRunner;
+        _abortCommandRunner = nil;
+        abort();
+    } else if (_commandRunner) {
+        [_commandRunner cancel];
+        _commandRunner = nil;
+    }
+    if (_commandLink.hasOpenChannel) {
+        BBLog(@"Gracefully closing headset command RFCOMM channel");
+    }
+    [_commandLink closeWithTimeout:kRFCOMMGracefulCloseTimeout completion:nil];
+}
+
+// Closes any open headset command RFCOMM channel before disconnecting the baseband link or invalidating XPC sessions.
+// Runs block synchronously (0 ms) when no RFCOMM command channel is open or closing
+- (void)closeRFCOMMChannelsThen:(dispatch_block_t)block {
+    _abortCommandRunner = nil;
+    [_commandRunner cancel];
+    _commandRunner = nil;
+    if (_commandLink.hasOpenChannel) {
+        [_commandLink closeWithTimeout:kRFCOMMGracefulCloseTimeout completion:block];
+        return;
+    }
+    [_commandLink close];
+    if (block) block();
+}
+
+// The link is going away: what was asked for and not run yet will not be
+- (void)dropQueuedCommands {
+    NSArray<NSArray *> *queued = [_queuedCommands copy];
+    [_queuedCommands removeAllObjects];
+    for (NSArray *batch in queued) {
+        void (^completion)(NSDictionary<NSString *, HeadsetCommandReport *> *) = batch[1] == NSNull.null ? nil : batch[1];
+        NSDictionary *reports = NotRunReports(batch[0], HeadsetFailureNotConnected);
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(reports); });
+    }
+}
+
+// Drop the link and connect again, with the commands already done: the same way a first connection goes (macOS connects, then
+// the link is taken over in place), also in a session that only waits for the headphones (waitForLink), since the user asked
+// for these commands and the reconnect is part of them
+- (void)reconnectAfterCommands:(NSString *)reason {
+    if (_stopping) return;
+    _commandPhase = NO;
+    _reconnectedForCommands = YES;
+    [_connectOutcomes addEntriesFromDictionary:_commandRunner.outcomes ?: @{}];
+    [_connectReports addEntriesFromDictionary:_commandRunner.reports ?: @{}];
+    [_commandRunner cancel];
+    _commandRunner = nil;
+    [self dropQueuedCommands];
+    if (!_connectCommandsSentTicks) _connectCommandsSentTicks = mach_absolute_time();
+    if (_round >= kRaceRounds) {
+        [self stopWithReason:[NSString stringWithFormat:@"No rounds left to reconnect after the connect commands (%@)", reason] exitCode:2];
+        return;
+    }
+    BBLog(@"Reconnecting the headphones after the connect commands (%@)", reason);
+    _signal.closedHandler = nil;
+    [_signal close];
+    _signal = nil;
+    [_signalSession closeChannel:_uuid psm:kAVDTPPSM];
+    _signalSession = nil;
+    _pendingReply = nil;
+    _signalBuffer.length = 0;
+    [_endpoints removeAllObjects];
+    _remoteCodecs = nil;
+    _state = SourceStateReconnecting;
+    [self resetHandsfree];
+    [self resetAvrcp];
+    // The commands' channel goes with the link, and so do the channel numbers found on it (looked up again after it).
+    // Wait for RFCOMM DISC confirmation (or grace timeout) before forcing the baseband disconnect
+    __weak typeof(self) weakSelf = self;
+    [self closeRFCOMMChannelsThen:^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_stopping || strongSelf->_state != SourceStateReconnecting) return;
+        [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];
+        [strongSelf reconnectAfterCommandsWhenLinkDown:0];
+    }];
+}
+
+- (void)reconnectAfterCommandsWhenLinkDown:(int)checks {
+    if (_stopping || _state != SourceStateReconnecting) return;
+    __weak typeof(self) weakSelf = self;
+    // bluetoothd's state follows the link within about 0.1 s (see ClassicSession linkStateForAddress:)
+    if ([_raceSessions[0] linkStateForAddress:_address] != 0 && checks < 40) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [weakSelf reconnectAfterCommandsWhenLinkDown:checks + 1]; });
+        return;
+    }
+    // The same pause as before handing headphones back to macOS (reconnectForSystem): they need a moment after a link dropped
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_stopping || strongSelf->_state != SourceStateReconnecting) return;
+        strongSelf->_systemFirstRound = YES;
+        [strongSelf startRoundPagingAfter:0];
     });
 }
 
@@ -1782,6 +2261,8 @@ static NSString *ProcessLabel(pid_t pid) {
         self->_configureRetries = 0;
         self->_openRetries = 0;
         self->_state = SourceStateConfigured;
+        [self runTrigger:HeadsetCommandTriggerCodecSelected];
+        [self linkReady];
         [self openWhenQuiet:0];
     }];
 }
@@ -1967,6 +2448,7 @@ static const double kQuietPollInterval = 0.02;
 - (void)beginStreaming {
     _state = SourceStateStreaming;
     _streamedOnce = YES;
+    [self runTrigger:HeadsetCommandTriggerStreamStart];
     if (!_streamer) {
         id<PCMSource> source = nil;
         if (_systemAudio) {
@@ -2288,6 +2770,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
         self->_suspendedTicks = mach_absolute_time();
         [self reportStatus:LinkStatusIdle];
         BBLog(@"%@, suspending the stream (SUSPEND); resumes automatically when there is sound", reason);
+        [self runTrigger:HeadsetCommandTriggerStreamPause];
     }];
 }
 
@@ -2603,35 +3086,42 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     _pendingReply = nil;
     [_pairing stop];
     _pairing = nil;
+    _commandPhase = NO;
+    [self dropQueuedCommands];
     [_media close];
     [_signal close];
     [_audioGuard stop];
-    if (_uuid) {
-        [self resetHandsfree];
-        [self resetAvrcp];
-        if (_media) [_mediaSession closeChannel:_uuid psm:kAVDTPPSM];
-        if (_signalSession) [_signalSession closeChannel:_uuid psm:kAVDTPPSM];
-        BOOL relink = _exitCode == SourceExitRelink;
-        if ((((!_wasConnected || _handToSystem || _exitCode == SourceExitStallRecovery) && !_endedByPeer) || relink) && _raceSessions.count) {
-            // A forced disconnect also drops all of macOS's services on this device; do it only when we initiated the
-            // connection, when handing the headphones back to macOS, when recovering from a deadlocked media stall, or always
-            // when the link is to be rebuilt.
-            // Not when the headphones ended the session themselves (powering off, switching to another device): the link is theirs to keep or drop
-            [_raceSessions[0] cancelConnection:_uuid];
-            BBLog(@"Requested baseband disconnect");
+    __weak typeof(self) weakSelf = self;
+    [self closeRFCOMMChannelsThen:^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (strongSelf->_uuid) {
+            [strongSelf resetHandsfree];
+            [strongSelf resetAvrcp];
+            if (strongSelf->_media) [strongSelf->_mediaSession closeChannel:strongSelf->_uuid psm:kAVDTPPSM];
+            if (strongSelf->_signalSession) [strongSelf->_signalSession closeChannel:strongSelf->_uuid psm:kAVDTPPSM];
+            BOOL relink = strongSelf->_exitCode == SourceExitRelink;
+            if ((((!strongSelf->_wasConnected || strongSelf->_handToSystem || strongSelf->_exitCode == SourceExitStallRecovery) && !strongSelf->_endedByPeer) || relink) && strongSelf->_raceSessions.count) {
+                // A forced disconnect also drops all of macOS's services on this device; do it only when we initiated the
+                // connection, when handing the headphones back to macOS, when recovering from a deadlocked media stall, or always
+                // when the link is to be rebuilt.
+                // Not when the headphones ended the session themselves (powering off, switching to another device): the link is theirs to keep or drop
+                [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];
+                BBLog(@"Requested baseband disconnect");
+            }
         }
-    }
-    if (_handToSystem && _uuid && _raceSessions.count) {
-        // Hand back to macOS: after disconnecting, we initiate one ordinary connection (no channel grabbing) and bluetoothd
-        // connects A2DP/HFP/AVRCP as usual
-        [self reconnectForSystem:0];
-        return;
-    }
-    if (_exitCode == SourceExitRelink && _uuid && _raceSessions.count) {
-        [self finishWhenLinkDown:mach_absolute_time()];
-        return;
-    }
-    [self finishTeardown];
+        if (strongSelf->_handToSystem && strongSelf->_uuid && strongSelf->_raceSessions.count) {
+            // Hand back to macOS: after disconnecting, we initiate one ordinary connection (no channel grabbing) and bluetoothd
+            // connects A2DP/HFP/AVRCP as usual
+            [strongSelf reconnectForSystem:0];
+            return;
+        }
+        if (strongSelf->_exitCode == SourceExitRelink && strongSelf->_uuid && strongSelf->_raceSessions.count) {
+            [strongSelf finishWhenLinkDown:mach_absolute_time()];
+            return;
+        }
+        [strongSelf finishTeardown];
+    }];
 }
 
 // The next session must not get the same link again, with whatever priority the controller gave it. Asked often: the headphones
@@ -2673,6 +3163,8 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
         [self->_mediaSession invalidate];
         [self->_handsfreeSession invalidate];
         [self->_avrcpSession invalidate];
+        [self->_commandLink close];
+        [self->_commandSession invalidate];
         if (termination) termination(code);
         else exit(code);
     });

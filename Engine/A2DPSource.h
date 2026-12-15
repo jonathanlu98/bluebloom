@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <IOBluetooth/IOBluetooth.h>
 #import "A2DPCodec.h"
+#import "HeadsetCommands.h"
 #import "MediaStreamer.h"
 #import "NativeWarmup.h"
 
@@ -74,6 +75,8 @@ extern NSString *const VirtualDeviceUID;
 // (vendor ID and its source, product ID, version), e.g. "class 0x240404, vendor 0x000A (Bluetooth SIG), product 0xFFFF, version 0xFFFF".
 // Read from macOS's SDP cache, so it also works while the headphones are not connected (if they were connected before).
 NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
+// The vendor and product ID of that Device ID record; NO when the headphones have none (or macOS has not read it yet)
+BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *_Nullable vendorID, uint16_t *_Nullable productID);
 
 @interface A2DPSource : NSObject
 - (instancetype)initWithDevice:(IOBluetoothDevice *)device mode:(SourceMode)mode rate:(double)rate file:(nullable NSString *)file
@@ -98,6 +101,43 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 @property (nonatomic, readonly) BOOL headphonesLeft;
 // Change options while streaming (e.g. the user switched codec): if the chosen codec or its parameters change, close the stream and reconfigure without disconnecting the headphones
 - (void)updateOptions:(CodecOptions *)options;
+// Runs commands now, on this session's link, after those already under way (one RFCOMM request at a time).
+// completion (main queue, optional): outcomes by command identifier; all "not run" when the session has no link
+- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands completion:(nullable void (^)(NSDictionary<NSString *, NSNumber *> *outcomes))completion;
+// The same with a report per command (HeadsetCommandReport: why it failed, what was written and answered). How they went is
+// the caller's to report: commandOutcomeHandler and commandReportHandler hear only of what the session runs of its own accord
+- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands
+    reportCompletion:(nullable void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *reports))completion;
+// Commands of the plan that run of the session's own accord though another starts them (StreamController, before giving the
+// headphones up): as sendCommands:completion:, and reported through commandOutcomeHandler and commandReportHandler too
+- (void)sendAutomaticCommands:(NSArray<HeadsetCommand *> *)commands completion:(nullable void (^)(NSDictionary<NSString *, NSNumber *> *outcomes))completion;
+// NO while the session has no link to the headphones (not started, between rounds, stopping)
+@property (nonatomic, readonly) BOOL canSendCommands;
+// YES once stopWithReason:exitCode: has been called and the session is tearing down
+@property (nonatomic, readonly, getter=isStopping) BOOL stopping;
+// YES when a command with the same action was run before a codec was chosen on this connection
+- (BOOL)ranWhileConnecting:(HeadsetCommand *)command;
+// The commands for these headphones (see HeadsetCommands.h). The session runs those whose moment is its own: before a codec is
+// chosen (once per session; the codecs are then read again, on the same link or after a reconnect, and that answer is acted
+// on), once a codec is set, and when the stream starts and pauses. The others are run by whoever knows their moment
+// (StreamController, the app). nil or empty: nothing is run
+@property (nonatomic, copy, nullable) HeadsetCommandPlan *commandPlan;
+// How a command of the plan that the session ran of its own accord went (main queue), by its identifier; not for commands
+// handed to sendCommands:reportCompletion:, whose caller reports them
+@property (nonatomic, copy, nullable) void (^commandOutcomeHandler)(NSString *identifier, HeadsetCommandOutcome outcome);
+// The same, as reports (main queue)
+@property (nonatomic, copy, nullable) void (^commandReportHandler)(NSString *identifier, HeadsetCommandReport *report);
+// Which of the plan's commands for a moment still run automatically (HeadsetHealthMonitor drops a critical command whose
+// retries ran out on this connection); nil: all of them
+@property (nonatomic, copy, nullable) NSArray<HeadsetCommand *> *_Nonnull (^automaticCommandFilter)(NSArray<HeadsetCommand *> *commands);
+// Set before start: the same headphones had a link earlier while the app ran, which they lost. The plan's commands for
+// "reconnected" then run with those for "linkReady"
+@property (nonatomic) BOOL reconnection;
+// Once the headphones accepted the codec (codecSelected, when the plan's linkReady commands run): the link is ready for
+// controls (main queue)
+@property (nonatomic, copy, nullable) dispatch_block_t linkReadyHandler;
+// When this session handed connect commands to the headphones (mach_absolute_time); 0 while it has sent none
+@property (nonatomic, readonly) uint64_t connectCommandsSentTicks;
 // Desired sample rate (the source track's sample rate or a value fixed by the user); 0 means use the capture source's current sample rate.
 // In virtual device mode the session sets the virtual device's nominal sample rate to the closest value supported by the chosen codec
 @property (nonatomic) double desiredSampleRate;
@@ -155,6 +195,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 @property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation);
 // Set headphone volume 0–127 via AVRCP; returns NO when there is no AVRCP channel
 - (BOOL)setRemoteVolume:(int)volume;
+// Gracefully closes any open RFCOMM headset command channel without ending the audio session (e.g. before macOS sleeps)
+- (void)closeCommandLink;
 - (void)start;
 - (void)stopWithReason:(NSString *)reason exitCode:(int)exitCode;
 @end

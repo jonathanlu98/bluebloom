@@ -28,6 +28,13 @@ struct BlueBloomApp: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
+
+        Window(Text("Plugin Studio"), id: "plugin-studio") {
+            PluginStudioWindow()
+                .environment(appDelegate.model)
+        }
+        .defaultSize(width: 1080, height: 700)
+        .defaultPosition(.center)
     }
 }
 
@@ -74,6 +81,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Close the stream and hand the headphones and sound output back to macOS before quitting
+    // Plugin files (.bbplugin, see Info.plist) opened in Finder
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !Snapshot.isActive else { return }
+        model.openPluginFiles(urls)
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         model.prepareForQuit {
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -96,8 +109,9 @@ struct MenuBarLabel: View {
             default: return "MenuBarDisconnected"
             }
         }()
+        let alert = model.hasCriticalAlert
         HStack(spacing: 3) {
-            Image(nsImage: Self.icon(name))
+            Image(nsImage: alert ? Self.iconWithDot(name) : Self.icon(name))
             if model.isStreaming {
                 switch model.settings.menuBarStyle {
                 case .codec: Text(verbatim: Format.codecName(model.configuration?.codec))
@@ -107,6 +121,7 @@ struct MenuBarLabel: View {
             }
         }
         .opacity(model.settings.enabled ? 1 : 0.55)
+        .accessibilityLabel(alert ? Text("Blue Bloom, an automatic headphone command didn't take effect") : Text(verbatim: "Blue Bloom"))
     }
 
     // NSImage(named:) picks up the 1x and 2x PNGs; template so macOS tints it for the menu bar appearance
@@ -114,6 +129,29 @@ struct MenuBarLabel: View {
         let image = NSImage(named: name) ?? NSImage()
         image.isTemplate = true
         image.size = NSSize(width: 18, height: 18)
+        return image
+    }
+
+    // A critical automatic command didn't take effect (AppModel.hasCriticalAlert): a 5 pt solid amber dot in the icon's
+    // bottom right corner, cut out of the flower with a 1 pt gap so it reads as separate. Amber cannot be part of a template
+    // image, so the flower is drawn in the menu bar's label color when the image is drawn (the drawing handler runs with
+    // the menu bar's appearance, light or dark) and the image is not a template
+    private static func iconWithDot(_ name: String) -> NSImage {
+        let base = icon(name)
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect)
+            NSColor.labelColor.set()
+            rect.fill(using: .sourceAtop)
+            let dot = NSRect(x: rect.maxX - 5, y: rect.minY, width: 5, height: 5)
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(ovalIn: dot.insetBy(dx: -1, dy: -1)).fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            NSColor.systemOrange.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+        image.isTemplate = false
         return image
     }
 }

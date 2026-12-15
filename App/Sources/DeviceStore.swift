@@ -37,6 +37,62 @@ struct BluetoothDevice: Identifiable, Equatable {
     }
 }
 
+// One command as the user wrote it by hand (Engine/HeadsetCommands.h): bytes sent to the headphones when Blue Bloom connects
+// them, when playback starts, or from a button in the menu. Anything more (answers to wait for, conditions, other moments)
+// takes a plugin
+struct HeadsetCommandEntry: Identifiable, Equatable {
+    var id = UUID()
+    var name = ""
+    // .beforeCodecSelection, .streamStart or .button
+    var trigger: HeadsetCommandTrigger = .beforeCodecSelection
+    // RFCOMM channel 1–30; 0 = the headphones' Serial Port service
+    var channel = 0
+    var hex = ""
+    // Seconds given to the headphones to answer (the answer is logged); not shown in the editor
+    var wait = HeadsetCommandDefaultWaitSeconds
+    var enabled = true
+
+    // What the command is called where it needs a name (its button): its first bytes when it has none
+    var title: String { name.isEmpty ? String(hex.prefix(11)) : name }
+
+    // nil while the text is not whole bytes in hexadecimal
+    var payload: Data? { HeadsetCommand.data(fromHex: hex) }
+
+    // nil when it is off or its text is not valid
+    var command: HeadsetCommand? {
+        guard enabled, let payload else { return nil }
+        let command = HeadsetCommand(payload: payload, channel: UInt8(clamping: channel), wait: wait)
+        command.identifier = id.uuidString
+        command.name = title
+        command.trigger = trigger
+        return command
+    }
+}
+
+// A control's value as it is stored: an option's value or a number (HeadsetControl normalizedValue)
+enum StoredControlValue: Equatable {
+    case option(String)
+    case number(Double)
+
+    init?(_ value: Any) {
+        if let text = value as? String {
+            self = .option(text)
+        } else if let number = value as? NSNumber {
+            self = .number(number.doubleValue)
+        } else {
+            return nil
+        }
+    }
+
+    // What the engine takes (HeadsetControlChannel restoreValue)
+    var object: Any {
+        switch self {
+        case .option(let text): return text
+        case .number(let number): return NSNumber(value: number)
+        }
+    }
+}
+
 // What is stored for each pair of headphones
 struct DeviceRecord {
     var mode: DeviceMode = .automatic
@@ -45,6 +101,26 @@ struct DeviceRecord {
     // Highest bitrate per codec discovered at runtime (kbps, keyed by CodecID): the headphones can't take more (see A2DPEncoder mediaStalled)
     var maxKbps: [String: Double] = [:]
     var lastSeen: Date?
+    // The user's own commands
+    var commands: [HeadsetCommandEntry] = []
+    // After the user's commands sent on connecting, drop the link and connect again before reading the codecs (HeadsetCommandAfterwards)
+    var reconnectAfterConnect = false
+    // Ids of the plugins switched on for these headphones (PluginStore)
+    var plugins: [String] = []
+    // Automatic commands of those plugins the user switched off for these headphones, by command identifier ("<plugin>#<n>");
+    // the rest of the plugin stays on
+    var disabledCommands: [String] = []
+    // The last value of controls whose value outlives a connection (remember: device, or onConnect: restore), by control key
+    // ("<plugin>/<control>"): given back to the control channel when it starts, as assumed, never as confirmed
+    var controlValues: [String: StoredControlValue] = [:]
+
+    // The user's own commands that are on, as the engine runs them
+    var ownCommands: [HeadsetCommand] {
+        commands.compactMap(\.command).map { command in
+            if command.trigger == .beforeCodecSelection { command.afterwards = reconnectAfterConnect ? .reconnect : .rereadCodecs }
+            return command
+        }
+    }
 }
 
 @MainActor
@@ -79,8 +155,20 @@ final class DeviceStore {
         self.records = records
     }
 
+    // Headphones that were not connected to this Mac at the last refresh are now (by Blue Bloom or by macOS)
+    @ObservationIgnored var onConnected: ((String) -> Void)?
+    // Headphones that were connected at the last refresh are not any more (IOBluetooth's disconnect notification, or gone
+    // from the paired devices)
+    @ObservationIgnored var onDisconnected: ((String) -> Void)?
+
     func refresh() {
         guard active, !Snapshot.isActive else { return }
+        let connectedBefore = Set(devices.filter(\.isConnected).map(\.address))
+        defer {
+            let connectedNow = Set(devices.filter(\.isConnected).map(\.address))
+            for address in connectedBefore.subtracting(connectedNow).sorted() { onDisconnected?(address) }
+            for device in devices where device.isConnected && !connectedBefore.contains(device.address) { onConnected?(device.address) }
+        }
         bluetoothOn = IOBluetoothHostController.default()?.powerState == kBluetoothHCIPowerStateON
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         let accessories = BatteryLevels.accessories()
@@ -140,6 +228,36 @@ final class DeviceStore {
         saveRecords()
     }
 
+    // An automatic command of a plugin switched on or off for these headphones only
+    func setCommand(_ identifier: String, enabled: Bool, for address: String) {
+        var disabled = records[address, default: DeviceRecord()].disabledCommands.filter { $0 != identifier }
+        if !enabled { disabled.append(identifier) }
+        records[address, default: DeviceRecord()].disabledCommands = disabled
+        saveRecords()
+    }
+
+    // nil forgets the value
+    func setControlValue(_ value: StoredControlValue?, key: String, for address: String) {
+        guard records[address, default: DeviceRecord()].controlValues[key] != value else { return }
+        records[address, default: DeviceRecord()].controlValues[key] = value
+        saveRecords()
+    }
+
+    func setCommands(_ commands: [HeadsetCommandEntry], reconnectAfterConnect: Bool, plugins: [String], for address: String) {
+        records[address, default: DeviceRecord()].commands = commands
+        records[address, default: DeviceRecord()].reconnectAfterConnect = reconnectAfterConnect
+        records[address, default: DeviceRecord()].plugins = plugins
+        saveRecords()
+    }
+
+    // Clears legacy hand-written commands after migrating them into a Format 3 plugin
+    func clearLegacyCommands(for address: String) {
+        guard records[address] != nil else { return }
+        records[address]?.commands = []
+        records[address]?.reconnectAfterConnect = false
+        saveRecords()
+    }
+
     // Also clears the bitrate limits discovered at runtime; they are detected again next time
     func forgetCodecs(for address: String) {
         records[address]?.codecs = []
@@ -161,6 +279,19 @@ final class DeviceStore {
             }
             record.maxKbps = values["maxKbps"] as? [String: Double] ?? [:]
             record.lastSeen = values["lastSeen"] as? Date
+            record.commands = (values["commands"] as? [[String: Any]] ?? []).map { stored in
+                var trigger = HeadsetCommandTrigger.beforeCodecSelection
+                HeadsetCommand.getTrigger(&trigger, named: stored["trigger"] as? String ?? "")
+                return HeadsetCommandEntry(name: stored["name"] as? String ?? "", trigger: trigger, channel: stored["channel"] as? Int ?? 0,
+                                           hex: stored["hex"] as? String ?? "", wait: stored["wait"] as? Double ?? HeadsetCommandDefaultWaitSeconds,
+                                           enabled: stored["enabled"] as? Bool ?? true)
+            }
+            record.reconnectAfterConnect = values["reconnectAfterConnect"] as? Bool ?? false
+            record.plugins = values["plugins"] as? [String] ?? []
+            record.disabledCommands = values["disabledCommands"] as? [String] ?? []
+            for (key, value) in values["controlValues"] as? [String: Any] ?? [:] {
+                record.controlValues[key] = StoredControlValue(value)
+            }
             records[address] = record
         }
     }
@@ -177,6 +308,16 @@ final class DeviceStore {
             }
             if !record.maxKbps.isEmpty { values["maxKbps"] = record.maxKbps }
             if let seen = record.lastSeen { values["lastSeen"] = seen }
+            if !record.commands.isEmpty {
+                values["commands"] = record.commands.map {
+                    ["name": $0.name, "trigger": HeadsetCommand.name(of: $0.trigger), "channel": $0.channel, "hex": $0.hex, "wait": $0.wait,
+                     "enabled": $0.enabled] as [String: Any]
+                }
+                values["reconnectAfterConnect"] = record.reconnectAfterConnect
+            }
+            if !record.plugins.isEmpty { values["plugins"] = record.plugins }
+            if !record.disabledCommands.isEmpty { values["disabledCommands"] = record.disabledCommands }
+            if !record.controlValues.isEmpty { values["controlValues"] = record.controlValues.mapValues(\.object) }
             stored[address] = values
         }
         defaults.set(stored, forKey: Self.recordsKey)
