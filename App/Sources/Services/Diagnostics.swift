@@ -3,6 +3,8 @@
 //     statistics, Wi-Fi, Bluetooth HID devices as counts by kind (no names or addresses), remembered headphones with
 //     their Device ID record and the codec capability bytes they declared). It has no device or network names or addresses,
 //     so it can be pasted into a public issue as is.
+//   - "Copy Diagnostic Report" in Settings › Plugins: a Markdown report on plugins for an issue (pluginReport): the plugins
+//     and their commands, the controls' states, failures of automatic commands, recent runs with the bytes exchanged.
 //   - "Export Diagnostics…": a zip on the Desktop with that summary, Blue Bloom's logs (current and previous), the
 //     Bluetooth section of System Information, the last two hours of the macOS Bluetooth daemon's connection log (with its
 //     link mode, coexistence, controller priority and LE HID lines, see systemLogPredicate), and of the
@@ -91,6 +93,9 @@ enum Diagnostics {
         }
         lines.append("AWDL helper: \(awdlHelper), pause while streaming: \(settings.pauseAWDLWhileStreaming), currently paused: \(model.awdlSuppressed)")
 
+        let plugins = model.plugins.plugins.map { "\($0.identifier) \($0.version) (\($0.commands.count) commands)" }
+        lines.append("Plugins installed: \(plugins.isEmpty ? "none" : plugins.joined(separator: ", "))")
+
         // Bluetooth LE mice and keyboards take the radio ahead of the headphones (GitHub issue #18). Counts by kind only
         section("Bluetooth HID")
         lines.append(A2DPHIDCensusSummary(census))
@@ -112,6 +117,32 @@ enum Diagnostics {
             for codec in record.codecs {
                 let rates = codec.sampleRates.map { "\($0.intValue)" }.joined(separator: "/")
                 lines.append("    \(codec.name)\(rates.isEmpty ? "" : " (\(rates) Hz)"): \(hex(codec.element))")
+            }
+            for command in record.commands {
+                let target = command.channel == 0 ? "Serial Port service" : "RFCOMM channel \(command.channel)"
+                let bytes = command.payload.map { HeadsetCommand.hex(from: $0) } ?? "not valid hex"
+                lines.append("    command (\(HeadsetCommand.name(of: command.trigger))\(command.enabled ? "" : ", off")) to \(target): \(bytes)")
+            }
+            if !record.commands.isEmpty {
+                lines.append("    reconnect after own commands on connect: \(record.reconnectAfterConnect)")
+            }
+            for id in record.plugins {
+                lines.append("    plugin on: \(id)\(model.plugins.plugin(id).map { " \($0.version)" } ?? " (not installed)")")
+            }
+            if !record.disabledCommands.isEmpty {
+                lines.append("    automatic commands switched off: \(record.disabledCommands.joined(separator: ", "))")
+            }
+            if !record.controlValues.isEmpty {
+                lines.append("    control values kept: \(record.controlValues.keys.sorted().joined(separator: ", "))")
+            }
+            for dropped in model.droppedCommands(for: address) {
+                lines.append("    \(dropped.command.identifier) left out: \(dropped.reason)")
+            }
+            // How the commands last went in this run of the app, own commands by their place in the list
+            for command in model.headsetCommands(for: address) {
+                guard let outcome = model.commandOutcomes[address]?[command.identifier] else { continue }
+                let id = command.identifier.contains("#") ? command.identifier : "own command"
+                lines.append("    last outcome of \(id) (\(HeadsetCommand.name(of: command.trigger))): \(HeadsetCommandOutcomeName(outcome))")
             }
             if !record.maxKbps.isEmpty {
                 lines.append("    bitrate limits: \(record.maxKbps.map { "\($0.key) \(Int($0.value)) kbps" }.sorted().joined(separator: ", "))")
@@ -252,13 +283,17 @@ enum Diagnostics {
     // the system log take a few seconds). Completion on the main thread with the zip's location or an error message.
     static func export(_ model: AppModel, completion: @escaping @MainActor (Result<URL, ExportError>) -> Void) {
         let summary = summary(model)
+        // The frames exchanged with each pair of headphones (HeadsetDiagnosticsLog), read here on the main queue
+        let traffic = HeadsetDiagnosticsLog.shared.addresses.map { address in
+            "[\(address)]\n" + HeadsetDiagnosticsLog.shared.report(forAddress: address)
+        }.joined(separator: "\n\n")
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let name = "BlueBloom-Diagnostics-\(formatter.string(from: Date()))"
         BBLogMessage("Exporting diagnostics: \(name).zip")
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try write(name: name, summary: summary) }.mapError { ExportError(message: "\($0)") }
+            let result = Result { try write(name: name, summary: summary, traffic: traffic) }.mapError { ExportError(message: "\($0)") }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if case .failure(let error) = result { BBLogMessage("Exporting diagnostics failed: \(error.message)") }
@@ -272,7 +307,7 @@ enum Diagnostics {
         let message: String
     }
 
-    nonisolated private static func write(name: String, summary: String) throws -> URL {
+    nonisolated private static func write(name: String, summary: String, traffic: String) throws -> URL {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(name)
         try? manager.removeItem(at: folder)
@@ -283,6 +318,7 @@ enum Diagnostics {
             try masker.mask(text).write(to: folder.appendingPathComponent(file), atomically: true, encoding: .utf8)
         }
         try save(summary + "\n", "diagnostics.txt")
+        if !traffic.isEmpty { try save(traffic + "\n", "headset-traffic.log") }
         for (url, file) in [(LogFile.url, "BlueBloom.log"), (LogFile.previousURL, "BlueBloom.1.log")] {
             if let data = manager.contents(atPath: url.path) { try save(String(decoding: data, as: UTF8.self), file) }
         }
@@ -315,6 +351,85 @@ enum Diagnostics {
             throw ExportError(message: "\(tool) exited with status \(process.terminationStatus): \(text.suffix(300))")
         }
         return text
+    }
+
+    // MARK: Plugin report
+
+    // Markdown for an issue about a plugin: build and system, the plugins installed, and for each pair of headphones (or the
+    // given one) the plugins on, their automatic commands, the controls' states, failures of automatic commands on this
+    // connection, the recent runs (of the given plugin, or all) with the bytes exchanged, and the raw frame log. Bluetooth
+    // addresses keep only their vendor prefix, as in the exported diagnostics; headphone names are left out
+    static func pluginReport(_ model: AppModel, address only: String? = nil, plugin pluginID: String? = nil) -> String {
+        var lines = [
+            "## Blue Bloom plugin report",
+            "",
+            "- Blue Bloom \(AppModel.versionDescription)",
+            "- macOS \(AppModel.osVersion) (\(AppModel.osBuild)), \(AppModel.macModel)",
+            "- Status: \(AppModel.statusName(model.status)), controls link \(model.controlLinkUp ? "up" : "down")",
+        ]
+        let installed = model.plugins.plugins.filter { pluginID == nil || $0.identifier == pluginID }
+        lines += ["", "### Plugins", ""]
+        if installed.isEmpty { lines.append("- none") }
+        for plugin in installed {
+            let keys = PluginStore.providedKeys(plugin).sorted()
+            lines.append("- `\(plugin.identifier)` \(plugin.version), format \(plugin.format), \(plugin.commands.count) command(s), \(plugin.controls.count) control(s)"
+                         + (keys.isEmpty ? "" : ", sets \(keys.joined(separator: ", "))"))
+            if let overlap = model.plugins.overlap(plugin) {
+                lines.append("  - overlaps with `\(overlap.winner.identifier)` (comes first) on \(overlap.keys.joined(separator: ", "))")
+            }
+        }
+        for unreadable in model.plugins.unreadablePlugins where pluginID == nil || unreadable.id == pluginID {
+            lines.append("- `\(unreadable.id)` cannot be read: \(unreadable.message)")
+        }
+        let addresses = only.map { [$0] } ?? model.devices.records.keys.sorted()
+        for address in addresses {
+            let record = model.devices.record(address)
+            let key = PluginLogEntry.addressKey(address)
+            let entries = model.executionLog[key, default: []].filter { pluginID == nil || $0.pluginIdentifier == pluginID }
+            let on = record.plugins.filter { pluginID == nil || $0 == pluginID }
+            guard !on.isEmpty || !entries.isEmpty else { continue }
+            lines += ["", "### Headphones \(address)\(address == model.settings.activeDevice ? " (selected)" : "")", ""]
+            if !Snapshot.isActive, let bluetooth = IOBluetoothDevice(addressString: address) {
+                lines.append("- \(A2DPDeviceIdentity(bluetooth))")
+            }
+            lines.append("- plugins on: \(on.isEmpty ? "none" : on.joined(separator: ", "))")
+            let commands = model.headsetCommands(for: address).filter { pluginID == nil || PluginLogEntry.pluginIdentifier(of: $0.identifier) == pluginID }
+            for command in commands where command.trigger != .button {
+                lines.append("- `\(command.identifier)` \(HeadsetCommand.name(of: command.trigger))\(command.importance == .critical ? ", critical" : "")")
+            }
+            for dropped in model.droppedCommands(for: address) where pluginID == nil || PluginLogEntry.pluginIdentifier(of: dropped.command.identifier) == pluginID {
+                lines.append("- `\(dropped.command.identifier)` left out: \(dropped.reason)")
+            }
+            if address == model.settings.activeDevice {
+                for control in model.activeControls where pluginID == nil || control.pluginIdentifier == pluginID {
+                    lines.append("- control `\(control.key)` (\(HeadsetControl.name(of: control.kind))): \(model.controlState(control.key).summary)")
+                }
+                for event in model.healthEvents where pluginID == nil || event.pluginIdentifier == pluginID {
+                    lines.append("- failure of `\(event.target)`: \(HeadsetFailureKindName(event.kind)) × \(event.count)"
+                                 + "\(event.importance == .critical ? ", critical" : "")\(event.dismissed ? ", dismissed" : ""): \(event.lastDetail)")
+                }
+            }
+            if !entries.isEmpty {
+                lines += ["", "Recent runs (oldest first):", "", "```"]
+                for entry in entries.suffix(50) {
+                    lines.append(entry.reportLine)
+                    if let sent = entry.sent { lines.append("  TX → \(HeadsetCommand.hex(from: sent))") }
+                    if let reply = entry.reply { lines.append("  RX ← \(HeadsetCommand.hex(from: reply))") }
+                }
+                lines.append("```")
+            }
+            let traffic = HeadsetDiagnosticsLog.shared.report(forAddress: address)
+            if !traffic.isEmpty {
+                lines += ["", "Frames (oldest first):", "", "```", traffic.trimmingCharacters(in: .newlines), "```"]
+            }
+        }
+        return masked(lines.joined(separator: "\n") + "\n")
+    }
+
+    // Addresses keep their vendor prefix only, the home folder becomes "~"
+    nonisolated static func masked(_ text: String) -> String {
+        var masker = Masker()
+        return masker.mask(text)
     }
 
     // Masks Bluetooth addresses (keeping the vendor prefix and numbering the rest, so the same device keeps the same

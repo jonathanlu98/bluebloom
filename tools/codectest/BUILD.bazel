@@ -136,6 +136,60 @@ cc_test(
     deps = [":bitrate_adapter_lib"],
 )
 
+# Connect command parsing test: Engine/HeadsetCommands, the hexadecimal text the user types and the command-line form
+# "<channel>:<hex>" → accepted spellings, refused ones, copies; plugin files read, written and refused. Then commands run
+# against a local socket standing in for the headphones' RFCOMM channel (answers, timeouts, retries, conditions, channels that
+# do not open), and which commands of several plugins run for the same headphones. Format 3: checksum check values and the
+# HUAWEI frame, frame templates, controls and their values, what is refused, 2000 damaged plugin files, nack, backoff, MTU and
+# failure kinds when running. No headphones needed, about 10 s.
+# bazel test //tools/codectest:headset_commands or bazel run //tools/codectest:headset_commands; exit code is 0 when
+# everything passes
+objc_library(
+    name = "headset_commands_lib",
+    testonly = True,
+    srcs = ["headset_commands.m"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "headset_commands",
+    size = "small",
+    deps = [":headset_commands_lib"],
+)
+
+# Headset control state, channel and health test: known/pending/error after each way a write or read ends, writes gathered
+# 150 ms apart, priorities, 10 s busy, frame rate, lost and ready links, failure counting with its 30 minute cooldown, the
+# diagnostics buffer. On a clock the test moves, against mock headphones: no Bluetooth, no waiting.
+# bazel test //tools/codectest:headset_controls or bazel run //tools/codectest:headset_controls; exit code is 0 when
+# everything passes
+objc_library(
+    name = "headset_controls_lib",
+    testonly = True,
+    srcs = ["headset_controls.m"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "headset_controls",
+    size = "small",
+    deps = [":headset_controls_lib"],
+)
+
+# Offline plugin dry-run engine test: static inspection (JSON line/column, capability warnings), full command & control
+# frame compilation (sequence rollover, MTU thresholds), condition/priority simulation, and mock RX reply testing.
+objc_library(
+    name = "headset_plugin_dryrun_lib",
+    testonly = True,
+    srcs = ["headset_plugin_dryrun.m"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "headset_plugin_dryrun",
+    size = "small",
+    deps = [":headset_plugin_dryrun_lib"],
+)
+
 # Live capture streaming test: MediaStreamer fed in Core Audio sized bursts (50-85 ms IO buffers) through SystemAudioSource,
 # writing into a socketpair read by a simulated link (healthy, then throttled and released) → send pacing, queue depth, LDAC
 # ABR and BitrateAdapter (SBC) tier changes, chunk size estimate, file playback. Runs in real time (about 45 s).

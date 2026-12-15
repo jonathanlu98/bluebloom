@@ -25,5 +25,8 @@ if [[ -d "$HOME/Applications/BlueBloom.app" ]]; then
     echo "Removed the old copy in ~/Applications"
 fi
 ditto -x -k "$(bazel cquery --macos_cpus=$cpu --output=files //App:BlueBloom 2>/dev/null)" "$DEST"
+# Bazel's archive gives every build the same file dates, so Launch Services would keep what it knows of the copy it saw
+# before (document types, the plugin file icon): register this one over it
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/BlueBloom.app"
 echo "Installed: $DEST/BlueBloom.app"
 open "$DEST/BlueBloom.app"
