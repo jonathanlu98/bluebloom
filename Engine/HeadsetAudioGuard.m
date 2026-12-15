@@ -35,6 +35,29 @@ static BOOL HasStreams(AudioObjectID device, AudioObjectPropertyScope scope) {
     return AudioObjectGetPropertyDataSize(device, &address, 0, NULL, &size) == noErr && size > 0;
 }
 
+static UInt32 OutputChannels(AudioObjectID device) {
+    AudioObjectPropertyAddress address = { kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(device, &address, 0, NULL, &size) != noErr || size < sizeof(UInt32)) return 0;
+    NSMutableData *data = [NSMutableData dataWithLength:MAX(size, sizeof(AudioBufferList))];
+    AudioBufferList *list = data.mutableBytes;
+    if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, list) != noErr) return 0;
+    UInt32 channels = 0;
+    for (UInt32 i = 0; i < list->mNumberBuffers; i++) channels += list->mBuffers[i].mNumberChannels;
+    return channels;
+}
+
+static NSString *NormalizedAddress(NSString *text) {
+    return [text.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
+}
+
+BOOL HeadsetIsMusicOutput(NSString *uid, NSString *address, UInt32 transportType, UInt32 outputChannels, double sampleRate) {
+    NSString *normalized = NormalizedAddress(uid);
+    if (address.length == 0 || ![normalized hasPrefix:NormalizedAddress(address)]) return NO;
+    if ([normalized containsString:@"-TSCO"]) return NO;
+    return transportType == kAudioDeviceTransportTypeBluetooth && outputChannels >= 2 && sampleRate >= 32000;
+}
+
 @implementation HeadsetAudioGuard {
     NSString *_uidPrefix;
     AudioObjectID _preferred[kDefaultCount];
@@ -79,6 +102,24 @@ static BOOL HasStreams(AudioObjectID device, AudioObjectPropertyScope scope) {
         if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &rate) == noErr && rate >= 32000) return YES;
     }
     return NO;
+}
+
+- (AudioObjectID)musicOutputDevice {
+    for (NSNumber *number in [self allDevices]) {
+        AudioObjectID device = number.unsignedIntValue;
+        if (![self isHeadsetDevice:device]) continue;
+        AudioObjectPropertyAddress address = GlobalAddress(kAudioDevicePropertyTransportType);
+        UInt32 transport = 0, size = sizeof(transport);
+        if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &transport) != noErr) continue;
+        address = GlobalAddress(kAudioDevicePropertyNominalSampleRate);
+        Float64 rate = 0;
+        size = sizeof(rate);
+        if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &rate) != noErr) continue;
+        if (HeadsetIsMusicOutput(DeviceString(device, kAudioDevicePropertyDeviceUID), _uidPrefix, transport, OutputChannels(device), rate)) {
+            return device;
+        }
+    }
+    return kAudioObjectUnknown;
 }
 
 - (NSString *)describe:(AudioObjectID)device {

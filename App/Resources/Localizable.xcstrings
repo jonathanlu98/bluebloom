@@ -1694,6 +1694,52 @@
         }
       }
     },
+    "All switches are at their defaults.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle Schalter haben ihren Standardwert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todas las opciones tienen su valor por defecto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toutes les options ont leur valeur par défaut."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのスイッチがデフォルトです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모든 스위치가 기본값입니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有开关均为默认值。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有開關皆為預設值。"
+          }
+        }
+      }
+    },
     "Allow Bluetooth access": {
       "localizations": {
         "de": {
@@ -1782,6 +1828,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "永遠使用 Blue Bloom"
+          }
+        }
+      }
+    },
+    "Always use slow adaptive recovery": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bitrate immer langsam wieder erhöhen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recuperar siempre la tasa de bits despacio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toujours remonter le débit lentement"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常にビットレートをゆっくり戻す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "항상 비트레이트를 천천히 복구"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终放慢自适应码率回升"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一律放慢自適應位元率回升"
           }
         }
       }
@@ -3025,6 +3117,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "連線繁忙時可能斷續，自適應更穩定"
+          }
+        }
+      }
+    },
+    "Changed: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geändert: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiado: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifié : %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更済み：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경됨: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更改：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更改：%@"
           }
         }
       }
@@ -5008,6 +5146,144 @@
         }
       }
     },
+    "Experiments": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimente"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimentos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expériences"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実験的機能"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실험 기능"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验开关"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實驗開關"
+          }
+        }
+      }
+    },
+    "Experiments are hidden": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimente sind ausgeblendet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los experimentos están ocultos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les expériences sont masquées"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実験的機能を隠しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실험 기능을 가렸습니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验开关已隐藏"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實驗開關已隱藏"
+          }
+        }
+      }
+    },
+    "Experiments are now in Settings › Advanced": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimente sind jetzt unter „Einstellungen › Erweitert“"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los experimentos están ahora en Ajustes › Avanzado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les expériences se trouvent maintenant dans Réglages › Avancé"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実験的機能を「設定 › 詳細」に表示しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실험 기능이 이제 ‘설정 › 고급’에 표시됩니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验开关已显示在“设置 › 高级”中"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實驗開關已顯示在「設定 › 進階」中"
+          }
+        }
+      }
+    },
     "Export Diagnostics…": {
       "localizations": {
         "de": {
@@ -5188,6 +5464,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "完成設定後即可開始"
+          }
+        }
+      }
+    },
+    "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zur Untersuchung von Aussetzern; bei keinem Schalter ist erwiesen, dass er sie verhindert. Ändere zum Vergleichen immer nur einen Schalter. Ausblenden lässt die Schalter unverändert; klicke bei gedrückter Optionstaste auf die Version unter „Über“, um sie wieder einzublenden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para investigar los cortes; no está demostrado que ninguna de estas opciones los evite. Cambia una sola opción cada vez para comparar. Ocultar no cambia las opciones; haz clic en la versión en Acerca de con la tecla Opción pulsada para volver a mostrarlas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pour étudier les coupures ; aucune de ces options n’a prouvé qu’elle les évite. Modifiez une seule option à la fois pour comparer. Masquer ne change pas les options ; cliquez sur la version dans À propos avec la touche Option enfoncée pour les afficher à nouveau."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音切れの調査用です。音切れを防ぐ効果が確認されたものはありません。比較するときは一度に 1 つだけ変更してください。隠してもスイッチの状態は変わりません。再表示するには「情報」のバージョンを Option キーを押しながらクリックします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끊김을 조사하기 위한 것으로, 끊김을 막는 효과가 입증된 항목은 없습니다. 비교할 때는 한 번에 하나씩만 변경하세요. 가려도 스위치 상태는 그대로이며, ‘정보’의 버전을 Option 키를 누른 채 클릭하면 다시 표시됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于排查断音，目前都没有被证实能避免断音。请一次只切换一个开关进行对比。隐藏不会改变开关状态；按住 Option 键点按“关于”中的版本号可再次显示。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用於排查斷音，目前都未經證實能避免斷音。請一次只切換一個開關來比較。隱藏不會改變開關狀態；按住 Option 鍵點按「關於」中的版本號碼可再次顯示。"
           }
         }
       }
@@ -5560,6 +5882,52 @@
         }
       }
     },
+    "Hide": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausblenden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ocultar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masquer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隠す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "가리기"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隱藏"
+          }
+        }
+      }
+    },
     "Hide until Blue Bloom restarts": {
       "localizations": {
         "de": {
@@ -5924,6 +6292,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "其中有 Blue Bloom 尚未支援的編碼"
+          }
+        }
+      }
+    },
+    "Inherit the link priority from macOS": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindungspriorität von macOS übernehmen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Heredar la prioridad del enlace de macOS"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hériter de la priorité de liaison de macOS"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS のリンク優先度を引き継ぐ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS의 링크 우선순위 이어받기"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继承 macOS 的链路优先级"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沿用 macOS 的連線優先權"
           }
         }
       }
@@ -7860,6 +8274,52 @@
         }
       }
     },
+    "Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spielt vor der Übernahme des Kopfhörers kurz Stille über macOS ab, damit die Verbindung ihre hohe Priorität behalten kann. Beim Ändern wird der Kopfhörer neu verbunden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reproduce un instante de silencio a través de macOS antes de tomar el control de los auriculares, para que su enlace pueda conservar la prioridad alta. Al cambiarlo se reconectan los auriculares."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diffuse un bref silence via macOS avant de prendre le contrôle du casque, afin que sa liaison puisse conserver sa priorité élevée. Toute modification reconnecte le casque."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘッドフォンを引き継ぐ前に macOS 経由で無音を少しだけ再生し、リンクの高い優先度が残るようにします。変更するとヘッドフォンを再接続します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "헤드폰을 넘겨받기 전에 macOS를 통해 잠깐 무음을 재생하여 링크의 높은 우선순위가 유지될 수 있게 합니다. 변경하면 헤드폰을 다시 연결합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接管耳机前，先通过 macOS 播放片刻静音，让耳机的链路有机会保留高优先级。切换后将重连耳机。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接管耳機前，先透過 macOS 播放片刻靜音，讓耳機的連線有機會保留高優先權。切換後將重新連接耳機。"
+          }
+        }
+      }
+    },
     "Preferred codec": {
       "localizations": {
         "de": {
@@ -8179,6 +8639,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "結束 Blue Bloom"
+          }
+        }
+      }
+    },
+    "Raises the bitrate more slowly after a dropout. Automatic on 2.4 GHz Wi-Fi and with a Bluetooth LE mouse.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erhöht die Bitrate nach einem Aussetzer langsamer. Automatisch bei 2,4-GHz-WLAN und mit einer Bluetooth-LE-Maus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sube la tasa de bits más despacio tras un corte. Automático con Wi-Fi de 2,4 GHz y con un ratón Bluetooth LE."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remonte le débit plus lentement après une coupure. Automatique en Wi-Fi 2,4 GHz et avec une souris Bluetooth LE."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音切れの後、ビットレートをよりゆっくり上げます。2.4 GHz Wi-Fi の使用時や Bluetooth LE マウスの接続時は自動で有効になります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "끊김 후 비트레이트를 더 천천히 올립니다. 2.4 GHz Wi-Fi를 쓰거나 Bluetooth LE 마우스가 연결되면 자동으로 적용됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "断音后更慢地提高码率。使用 2.4 GHz Wi-Fi 或连接蓝牙 LE 鼠标时会自动启用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "斷音後更慢地提高位元率。使用 2.4 GHz Wi-Fi 或連接藍牙 LE 滑鼠時會自動啟用。"
           }
         }
       }
@@ -8597,6 +9103,52 @@
         }
       }
     },
+    "Reset to Defaults": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf Standard zurücksetzen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restablecer valores por defecto"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rétablir les valeurs par défaut"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルトに戻す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기본값으로 재설정"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回復預設值"
+          }
+        }
+      }
+    },
     "Retry Now": {
       "localizations": {
         "de": {
@@ -8965,6 +9517,52 @@
         }
       }
     },
+    "Sends SBC and aptX in shorter packets while a Bluetooth LE mouse or trackpad is connected. On by default; a change applies right away, without reconnecting.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sendet SBC und aptX in kürzeren Paketen, solange eine Bluetooth-LE-Maus oder ein Trackpad verbunden ist. Standardmäßig aktiviert; Änderungen gelten sofort, ohne neu zu verbinden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envía SBC y aptX en paquetes más cortos mientras haya conectado un ratón o trackpad Bluetooth LE. Activado por defecto; los cambios se aplican al momento, sin reconectar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envoie le SBC et l’aptX en paquets plus courts lorsqu’une souris ou un trackpad Bluetooth LE est connecté. Activé par défaut ; toute modification s’applique aussitôt, sans reconnexion."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth LE のマウスやトラックパッドの接続中、SBC と aptX を短いパケットで送ります。デフォルトでオン。変更は再接続なしですぐに反映されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth LE 마우스나 트랙패드가 연결된 동안 SBC와 aptX를 더 짧은 패킷으로 보냅니다. 기본적으로 켜져 있으며, 변경하면 다시 연결하지 않고 바로 적용됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接蓝牙 LE 鼠标或触控板时，以更短的数据包发送 SBC 和 aptX。默认打开；切换后立即生效，无需重连。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連接藍牙 LE 滑鼠或觸控式軌跡板時，以較短的封包傳送 SBC 和 aptX。預設開啟；切換後立即生效，無需重新連接。"
+          }
+        }
+      }
+    },
     "Settings…": {
       "localizations": {
         "de": {
@@ -9007,6 +9605,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "設定⋯"
+          }
+        }
+      }
+    },
+    "Short packets with a Bluetooth LE mouse": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kurze Pakete bei Bluetooth-LE-Maus"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paquetes cortos con un ratón Bluetooth LE"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paquets courts avec une souris Bluetooth LE"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth LE マウス使用時は短いパケットで送る"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth LE 마우스 사용 시 짧은 패킷"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用蓝牙 LE 鼠标时发送短包"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用藍牙 LE 滑鼠時傳送短封包"
           }
         }
       }

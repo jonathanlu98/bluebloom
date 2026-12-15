@@ -23,7 +23,10 @@
 // capped with whole frames, SBC XQ at 44.1 kHz, aptX HD, LDAC and AAC left alone) with every packet at most 363 bytes, and SBC
 // at 44.1 kHz streaming 251-byte packets under the same holes; SBC switching between 1021 and 363 bytes while streaming (in
 // place, then by a replacement encoder) with the RTP sequence and timestamp continuous and the adaptive bitrate lockout kept;
-// a slow-recovery backoff cut to the normal maximum; and the write block buckets of MediaStreamer blockStats. Slow recovery is
+// a slow-recovery backoff cut to the normal maximum; and the write block buckets of MediaStreamer blockStats. The experiment
+// switches: short-packets turning that cap on and off (A2DPEffectiveMTU), inherit-acl-priority off by default, both stored,
+// announced and reset; and the silent warmup of the latter on a fake Core Audio: never on the headphones' call device, the
+// silence still playing when the takeover goes on, every failure reported once, and the IO proc removed exactly once. Slow recovery is
 // off for everything but the coexistence scenarios whatever the host's Wi-Fi band or experiment defaults (SetSlowRecovery).
 // bazel run //tools/codectest:streamer_pacing (or bazel test); exit code is 0 when everything passes.
 // STREAMER_TEST_VERBOSE=1 also prints the engine log; STREAMER_TEST_ONLY=<substring> runs only matching scenarios.
@@ -49,11 +52,14 @@
 #include <unistd.h>
 
 #import "A2DPCodec.h"
+#import "A2DPSource.h"
 #import "BBExperiments.h"
 #import "BBLog.h"
 #import "Coexistence.h"
+#import "HeadsetAudioGuard.h"
 #import "ClassicXPC.h"
 #import "MediaStreamer.h"
+#import "NativeWarmup.h"
 #import "RateConverter.h"
 #import "SystemAudio.h"
 #import "TestSources.h"
@@ -2208,6 +2214,293 @@ static int TestSbcMTUSwitch(void) {
     return failures;
 }
 
+#pragma mark - Experiment switches and the ACL priority warmup (GitHub issue #18)
+
+// A configuration from a codec's own full capabilities, as used for the stream
+static CodecConfiguration *FullConfiguration(CodecID identifier, double rate) {
+    A2DPCodec *codec = [A2DPCodec codecWithID:identifier];
+    return [codec configurationForCapability:codec.fullCapabilityElement sampleRate:rate options:[CodecOptions new]];
+}
+
+static int TestExperimentSwitches(void) {
+    int failures = 0;
+    printf("experiment-switches\n");
+    BBExperiments *experiments = [BBExperiments shared];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:BBExperimentShortPacketsKey];
+    [defaults removeObjectForKey:BBExperimentInheritACLPriorityKey];
+    [BBExperiments resetAll];
+    EXPECT(!experiments.inheritACLPriority && experiments.shortPackets && experiments.activeCount == 0,
+           @"defaults: inherit-acl-priority off, short-packets on, nothing listed as changed (%@)", experiments.summary);
+
+    NSMutableArray<NSString *> *changes = [NSMutableArray array];
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:BBExperimentsDidChangeNotification object:nil queue:nil
+                                                              usingBlock:^(NSNotification *note) { [changes addObject:note.userInfo[BBExperimentChangedKey]]; }];
+    struct { CodecID codec; double rate; BOOL capped; } cases[] = {
+        { CodecIDSBC, 48000, YES }, { CodecIDSBC, 44100, YES }, { CodecIDAptX, 48000, YES }, { CodecIDAptX, 44100, YES },
+        { CodecIDLDAC, 48000, NO }, { CodecIDAAC, 48000, NO },
+    };
+    for (int pass = 0; pass < 3; pass++) {
+        BOOL on = pass != 1;  // on, off, on again
+        experiments.shortPackets = on;
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            A2DPCodec *codec = [A2DPCodec codecWithID:cases[i].codec];
+            CodecConfiguration *configuration = FullConfiguration(cases[i].codec, cases[i].rate);
+            for (int wifi24 = 0; wifi24 < 2; wifi24++) {
+                uint16_t usual = [codec effectiveMTUForOutMTU:kOutMTU prefer2DH5:wifi24];
+                uint16_t mouse = A2DPEffectiveMTU(codec, configuration, kOutMTU, wifi24, YES);
+                uint16_t alone = A2DPEffectiveMTU(codec, configuration, kOutMTU, wifi24, NO);
+                uint16_t wanted = on && cases[i].capped ? 363 : usual;
+                EXPECT(configuration && mouse == wanted && alone == usual, @"%@ %g kHz, %s Wi-Fi, short packets %s: MTU %u with a mouse (want %u), %u without (want %u)",
+                       cases[i].codec, cases[i].rate / 1000, wifi24 ? "2.4 GHz" : "5 GHz", on ? "on" : "off", mouse, wanted, alone, usual);
+            }
+        }
+    }
+    EXPECT([changes isEqualToArray:(@[BBExperimentShortPacketsKey, BBExperimentShortPacketsKey])],
+           @"short-packets announced once per change, not when set to what it was (%lu)", (unsigned long)changes.count);
+
+    [changes removeAllObjects];
+    experiments.inheritACLPriority = YES;
+    EXPECT(experiments.inheritACLPriority && [defaults boolForKey:BBExperimentInheritACLPriorityKey], @"inherit-acl-priority turned on and stored");
+    experiments.shortPackets = NO;
+    EXPECT([defaults objectForKey:BBExperimentShortPacketsKey] && ![defaults boolForKey:BBExperimentShortPacketsKey], @"short-packets turned off and stored");
+    EXPECT([experiments.summary isEqualToString:@"inherit-acl-priority, short-packets off"] && experiments.activeCount == 2, @"summary lists both (%@)", experiments.summary);
+    // As the app's toggles and `defaults` do it: written to the defaults, not through the setters
+    [defaults setBool:NO forKey:BBExperimentInheritACLPriorityKey];
+    EXPECT(SpinUntil(1, ^BOOL { return !experiments.inheritACLPriority; }), @"a change written to the defaults is picked up");
+    experiments.inheritACLPriority = YES;
+    [changes removeAllObjects];
+    [BBExperiments resetAll];
+    EXPECT(!experiments.inheritACLPriority && experiments.shortPackets && ![defaults objectForKey:BBExperimentInheritACLPriorityKey] &&
+           ![defaults objectForKey:BBExperimentShortPacketsKey], @"resetAll puts both back to their defaults");
+    EXPECT(changes.count == 2 && [changes containsObject:BBExperimentInheritACLPriorityKey] && [changes containsObject:BBExperimentShortPacketsKey],
+           @"resetAll announces both (%lu)", (unsigned long)changes.count);
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    return failures;
+}
+
+static int TestMusicOutputChoice(void) {
+    int failures = 0;
+    printf("music-output-choice\n");
+    NSString *address = @"aa-bb-cc-dd-ee-01";
+    const UInt32 classic = kAudioDeviceTransportTypeBluetooth;
+    struct { NSString *uid; UInt32 transport; UInt32 channels; double rate; BOOL music; const char *what; } cases[] = {
+        { @"AA-BB-CC-DD-EE-01:output", classic, 2, 48000, YES, "the music output" },
+        { @"AA-BB-CC-DD-EE-01:output", classic, 2, 44100, YES, "the music output at 44.1 kHz" },
+        { @"AA-BB-CC-DD-EE-01-tacl", classic, 2, 48000, YES, "the A2DP transport" },
+        { @"aa:bb:cc:dd:ee:01-tacl", classic, 2, 48000, YES, "the A2DP transport, address with colons" },
+        { @"AA-BB-CC-DD-EE-01-tsco", classic, 1, 16000, NO, "the call transport" },
+        { @"AA-BB-CC-DD-EE-01-tsco", classic, 2, 48000, NO, "the call transport, whatever format it claims" },
+        { @"aa:bb:cc:dd:ee:01-TSCO:output", classic, 2, 48000, NO, "the call transport in another spelling" },
+        { @"AA-BB-CC-DD-EE-01:output", classic, 1, 16000, NO, "the call device under the music output's UID" },
+        { @"AA-BB-CC-DD-EE-01:output", classic, 1, 48000, NO, "a mono output" },
+        { @"AA-BB-CC-DD-EE-01:output", classic, 2, 24000, NO, "a 24 kHz output" },
+        { @"AA-BB-CC-DD-EE-01:input", classic, 0, 48000, NO, "the microphone" },
+        { @"AA-BB-CC-DD-EE-02:output", classic, 2, 48000, NO, "other headphones" },
+        { @"AA-BB-CC-DD-EE-01:output", kAudioDeviceTransportTypeBluetoothLE, 2, 48000, NO, "an LE Audio output" },
+        { @"BuiltInSpeakerDevice", kAudioDeviceTransportTypeBuiltIn, 2, 48000, NO, "the speakers" },
+        { nil, classic, 2, 48000, NO, "a device without a UID" },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        BOOL music = HeadsetIsMusicOutput(cases[i].uid, address, cases[i].transport, cases[i].channels, cases[i].rate);
+        EXPECT(music == cases[i].music, @"%s is %s", cases[i].what, cases[i].music ? "chosen" : "never chosen");
+    }
+    EXPECT(!HeadsetIsMusicOutput(@"AA-BB-CC-DD-EE-01:output", @"", classic, 2, 48000), @"nothing is chosen without an address");
+    // No such headphones on this Mac: the lookup finds nothing rather than another device
+    HeadsetAudioGuard *guard = [[HeadsetAudioGuard alloc] initWithAddress:@"00-00-00-00-00-00"];
+    EXPECT(guard.musicOutputDevice == kAudioObjectUnknown, @"no device for headphones that are not there");
+    return failures;
+}
+
+// A fake Core Audio: counts the calls and fails or blocks as told
+static _Atomic int gHALCreates, gHALStartEntered, gHALStarts, gHALStops, gHALDestroys;
+static _Atomic BOOL gHALRunning;
+static OSStatus gHALCreateStatus, gHALStartStatus;
+static double gHALCreateSeconds, gHALStartSeconds;
+
+static OSStatus FakeCreate(AudioObjectID device, AudioDeviceIOProc proc, void *client, AudioDeviceIOProcID *procID) {
+    if (gHALCreateStatus != noErr) return gHALCreateStatus;
+    atomic_fetch_add(&gHALCreates, 1);
+    if (gHALCreateSeconds > 0) usleep((useconds_t)(gHALCreateSeconds * 1e6));
+    *procID = proc;
+    return noErr;
+}
+
+static OSStatus FakeStart(AudioObjectID device, AudioDeviceIOProcID procID) {
+    atomic_fetch_add(&gHALStartEntered, 1);
+    if (gHALStartSeconds > 0) usleep((useconds_t)(gHALStartSeconds * 1e6));
+    atomic_fetch_add(&gHALStarts, 1);
+    if (gHALStartStatus == noErr) atomic_store(&gHALRunning, YES);
+    return gHALStartStatus;
+}
+
+static OSStatus FakeStop(AudioObjectID device, AudioDeviceIOProcID procID) {
+    atomic_fetch_add(&gHALStops, 1);
+    atomic_store(&gHALRunning, NO);
+    return noErr;
+}
+
+static OSStatus FakeDestroy(AudioObjectID device, AudioDeviceIOProcID procID) {
+    atomic_fetch_add(&gHALDestroys, 1);
+    return noErr;
+}
+
+static BOOL FakeRunning(AudioObjectID device) { return atomic_load(&gHALRunning); }
+
+static const NativeWarmupHAL kFakeHAL = { FakeCreate, FakeStart, FakeStop, FakeDestroy, FakeRunning };
+
+static void ResetFakeHAL(OSStatus create, OSStatus start, double startSeconds) {
+    atomic_store(&gHALCreates, 0);
+    atomic_store(&gHALStartEntered, 0);
+    atomic_store(&gHALStarts, 0);
+    atomic_store(&gHALStops, 0);
+    atomic_store(&gHALDestroys, 0);
+    atomic_store(&gHALRunning, NO);
+    gHALCreateStatus = create;
+    gHALStartStatus = start;
+    gHALCreateSeconds = 0;
+    gHALStartSeconds = startSeconds;
+}
+
+static void SpinFor(double seconds) { SpinUntil(seconds, ^BOOL { return NO; }); }
+
+static int TestNativeWarmup(void) {
+    int failures = 0;
+    printf("native-warmup\n");
+    // The IO proc: every buffer zeroed, none, or no data, without trouble
+    {
+        float left[64], right[64];
+        memset(left, 0x55, sizeof left);
+        memset(right, 0x55, sizeof right);
+        struct { AudioBufferList list; AudioBuffer more[2]; } buffers = { .list = { .mNumberBuffers = 3 } };
+        buffers.list.mBuffers[0] = (AudioBuffer){ 1, sizeof left, left };
+        buffers.more[0] = (AudioBuffer){ 1, 128, NULL };
+        buffers.more[1] = (AudioBuffer){ 1, sizeof right, right };
+        OSStatus status = NativeWarmupSilenceIOProc(1, NULL, NULL, NULL, &buffers.list, NULL, NULL);
+        BOOL silent = YES;
+        for (int i = 0; i < 64; i++) silent = silent && left[i] == 0 && right[i] == 0;
+        EXPECT(status == noErr && silent, @"the IO proc zeroes every buffer and skips one without data");
+        EXPECT(NativeWarmupSilenceIOProc(1, NULL, NULL, NULL, NULL, NULL, NULL) == noErr, @"the IO proc takes no output at all");
+    }
+
+    __block int calls = 0;
+    __block ACLWarmupState state = ACLWarmupNone;
+    __block BOOL playing = NO;
+    __block double silence = 0;
+    __block NativeWarmup *warmup = nil;
+    void (^run)(void) = ^{
+        calls = 0;
+        state = ACLWarmupNone;
+        playing = NO;
+        silence = 0;
+        warmup = [[NativeWarmup alloc] initWithDevice:42 hal:&kFakeHAL];
+        [warmup startThen:^(ACLWarmupState result, NSString *reason) {
+            calls++;
+            state = result;
+            playing = atomic_load(&gHALRunning);
+            silence = warmup.silenceMs;
+        }];
+    };
+    BOOL (^called)(void) = ^BOOL { return calls > 0; };
+    BOOL (^removed)(void) = ^BOOL { return atomic_load(&gHALDestroys) > 0; };
+
+    ResetFakeHAL(noErr, noErr, 0.02);
+    run();
+    SpinUntil(2, called);
+    EXPECT(calls == 1 && state == ACLWarmupSucceeded && playing && atomic_load(&gHALStops) == 0,
+           @"succeeds with the silence still playing (the forced disconnect goes out here)");
+    EXPECT(silence >= 145 && silence < 400, @"after %.0f ms of silence (150 wanted)", silence);
+    SpinFor(0.1);
+    EXPECT(atomic_load(&gHALStops) == 0, @"and it goes on until told to stop");
+    [warmup stop];
+    [warmup stop];
+    SpinUntil(1, removed);
+    warmup = nil;
+    SpinFor(0.1);
+    EXPECT(calls == 1 && atomic_load(&gHALStops) == 1 && atomic_load(&gHALDestroys) == 1, @"stopped and removed exactly once (stop twice, then released)");
+
+    ResetFakeHAL(kAudioHardwareBadDeviceError, noErr, 0);
+    run();
+    SpinUntil(1, called);
+    [warmup stop];
+    SpinFor(0.05);
+    EXPECT(calls == 1 && state == ACLWarmupFailed && atomic_load(&gHALStarts) == 0 && atomic_load(&gHALDestroys) == 0, @"no IO proc: failed once, nothing to remove");
+
+    ResetFakeHAL(noErr, kAudioHardwareNotRunningError, 0);
+    run();
+    SpinUntil(1, called);
+    [warmup stop];
+    SpinFor(0.05);
+    EXPECT(calls == 1 && state == ACLWarmupFailed && atomic_load(&gHALCreates) == 1 && atomic_load(&gHALDestroys) == 1, @"the output does not start: failed once, IO proc removed once");
+
+    ResetFakeHAL(noErr, noErr, 0);
+    run();
+    SpinUntil(1, ^BOOL { return atomic_load(&gHALRunning); });
+    atomic_store(&gHALRunning, NO);  // The headphones left
+    SpinUntil(1, called);
+    [warmup stop];
+    SpinUntil(1, removed);
+    EXPECT(calls == 1 && state == ACLWarmupFailed && atomic_load(&gHALDestroys) == 1, @"the device goes away during the silence: failed once, IO proc removed once");
+
+    // Stopped while the silence plays (Disconnect, Retry, quit): the takeover must not go on
+    ResetFakeHAL(noErr, noErr, 0);
+    run();
+    SpinUntil(1, ^BOOL { return atomic_load(&gHALRunning); });
+    [warmup stop];
+    SpinFor(0.3);
+    EXPECT(calls == 0 && atomic_load(&gHALStops) == 1 && atomic_load(&gHALDestroys) == 1, @"stopped halfway: never reported, IO proc removed once");
+
+    // Stopped while Core Audio is still creating the IO proc: never starts or stops, destroys once
+    ResetFakeHAL(noErr, noErr, 0);
+    gHALCreateSeconds = 0.1;
+    run();
+    EXPECT(SpinUntil(1, ^BOOL { return atomic_load(&gHALCreates) > 0; }), @"createIOProc entered");
+    [warmup stop];
+    EXPECT(SpinUntil(1, removed), @"IO proc destroyed after cancel during createIOProc");
+    SpinFor(0.1);
+    EXPECT(calls == 0 && atomic_load(&gHALCreates) == 1 && atomic_load(&gHALStarts) == 0 && atomic_load(&gHALStops) == 0 &&
+           atomic_load(&gHALDestroys) == 1 && !atomic_load(&gHALRunning),
+           @"stopped during createIOProc: never reported or started (%d created, %d started, %d removed)",
+           atomic_load(&gHALCreates), atomic_load(&gHALStarts), atomic_load(&gHALDestroys));
+
+    // Stopped while Core Audio is still starting the output
+    ResetFakeHAL(noErr, noErr, 0.1);
+    run();
+    EXPECT(SpinUntil(1, ^BOOL { return atomic_load(&gHALStartEntered) > 0; }), @"start entered");
+    [warmup stop];
+    EXPECT(SpinUntil(1, removed), @"IO proc destroyed after cancel during start");
+    SpinFor(0.1);
+    EXPECT(calls == 0 && atomic_load(&gHALCreates) >= 1 && atomic_load(&gHALCreates) == atomic_load(&gHALDestroys) && !atomic_load(&gHALRunning),
+           @"stopped while starting: never reported, nothing left running (%d created, %d removed)", atomic_load(&gHALCreates), atomic_load(&gHALDestroys));
+
+    // The owner goes away without stopping it
+    ResetFakeHAL(noErr, noErr, 0);
+    @autoreleasepool { run(); }
+    SpinUntil(1, ^BOOL { return atomic_load(&gHALRunning); });
+    @autoreleasepool { warmup = nil; }
+    SpinFor(0.3);
+    EXPECT(calls == 0 && atomic_load(&gHALStops) == 1 && atomic_load(&gHALDestroys) == 1, @"released without stop: never reported, IO proc removed once");
+
+    // Core Audio hangs while starting: give up after a second, and clean up whenever it returns
+    ResetFakeHAL(noErr, noErr, 1.4);
+    uint64_t began = mach_absolute_time();
+    run();
+    SpinUntil(1.3, called);
+    double gaveUp = SecondsSince(began);
+    EXPECT(calls == 1 && state == ACLWarmupFailed && gaveUp >= 0.95 && gaveUp < 1.3, @"the output hangs while starting: given up after %.2f s", gaveUp);
+    [warmup stop];
+    SpinUntil(2, removed);
+    SpinFor(0.2);
+    EXPECT(calls == 1 && atomic_load(&gHALDestroys) == 1 && !atomic_load(&gHALRunning), @"and the late start is undone, without a second report");
+    warmup = nil;
+
+    SourceTakeover takeover = { .method = SourceTakeoverInPlace, .warmup = ACLWarmupSucceeded, .warmupMs = 162.4 };
+    EXPECT([SourceTakeoverDescription(takeover) isEqualToString:@"in-place, ACL warmup succeeded (162 ms)"], @"described as \"%@\"", SourceTakeoverDescription(takeover));
+    SourceTakeover none = { 0 };
+    EXPECT([SourceTakeoverDescription(none) isEqualToString:@"none yet, ACL warmup none"], @"described as \"%@\"", SourceTakeoverDescription(none));
+    return failures;
+}
+
 #undef EXPECT
 
 // STREAMER_TEST_ONLY=<substring> runs only the scenarios whose name contains it
@@ -2280,14 +2573,15 @@ int main(void) {
         InstallLogSink();
         uint64_t began = mach_absolute_time();
         int failures = 0;
-        // The experiment's stored value, put back at the end
-        id storedSlowABR = [[NSUserDefaults standardUserDefaults] objectForKey:BBExperimentSlowABRKey];
+        // The experiments' stored values, put back at the end
+        NSArray<NSString *> *experimentKeys = @[BBExperimentSlowABRKey, BBExperimentInheritACLPriorityKey, BBExperimentShortPacketsKey];
+        NSDictionary<NSString *, id> *storedExperiments = [[NSUserDefaults standardUserDefaults] dictionaryWithValuesForKeys:experimentKeys];
         printf("environment\n");
         failures += SetSlowRecovery(NO);
         if (!getenv("STREAMER_TEST_ONLY")) {
             failures += TestChunkEstimator() + TestOverflowTrim() + TestUpsampledChunks() + TestWallClockAbr() + TestLdacDeadband() +
                         TestLdacSlowRecovery() + TestShortPacketMTU() + TestMediaThreadLifecycle() + TestPutS24BitExact() + TestPartialWrite() +
-                        TestSbcMTUSwitch();
+                        TestSbcMTUSwitch() + TestExperimentSwitches() + TestMusicOutputChoice() + TestNativeWarmup();
         }
 
         NSArray *healthy = @[@[@0, @(kHealthyKbps)]];
@@ -2449,10 +2743,10 @@ int main(void) {
             }
         }
 
-        if (storedSlowABR) {
-            [[NSUserDefaults standardUserDefaults] setObject:storedSlowABR forKey:BBExperimentSlowABRKey];
-        } else {
-            [[NSUserDefaults standardUserDefaults] removeObjectForKey:BBExperimentSlowABRKey];
+        for (NSString *key in experimentKeys) {
+            id stored = storedExperiments[key];
+            if ([stored isKindOfClass:NSNull.class]) [[NSUserDefaults standardUserDefaults] removeObjectForKey:key];
+            else [[NSUserDefaults standardUserDefaults] setObject:stored forKey:key];
         }
         printf("%s: %d failure%s, %.1f s\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s",
                Seconds(mach_absolute_time() - began));

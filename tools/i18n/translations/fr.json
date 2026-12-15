@@ -258,5 +258,19 @@
   "Helps on 5 GHz Wi-Fi too: AirDrop and AirPlay discovery hops to 2.4 GHz now and then.": "Utile aussi en Wi-Fi 5 GHz : la découverte AirDrop et AirPlay passe de temps en temps sur 2,4 GHz.",
   "Hide until Blue Bloom restarts": "Masquer jusqu’au redémarrage de Blue Bloom",
   "Use %@ (shorter packets)": "Utiliser %@ (paquets plus courts)",
-  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "Fait passer ce casque au SBC : ses paquets sont assez courts pour tenir entre les tours de radio d’une souris et d’un clavier Bluetooth, à un débit plus bas que le LDAC ou l’aptX HD."
+  "Switches these headphones to SBC: its packets are short enough to fit between a Bluetooth mouse's and keyboard's turns on the radio, at a lower bitrate than LDAC or aptX HD.": "Fait passer ce casque au SBC : ses paquets sont assez courts pour tenir entre les tours de radio d’une souris et d’un clavier Bluetooth, à un débit plus bas que le LDAC ou l’aptX HD.",
+  "Always use slow adaptive recovery": "Toujours remonter le débit lentement",
+  "Raises the bitrate more slowly after a dropout. Automatic on 2.4 GHz Wi-Fi and with a Bluetooth LE mouse.": "Remonte le débit plus lentement après une coupure. Automatique en Wi-Fi 2,4 GHz et avec une souris Bluetooth LE.",
+  "Inherit the link priority from macOS": "Hériter de la priorité de liaison de macOS",
+  "Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.": "Diffuse un bref silence via macOS avant de prendre le contrôle du casque, afin que sa liaison puisse conserver sa priorité élevée. Toute modification reconnecte le casque.",
+  "Short packets with a Bluetooth LE mouse": "Paquets courts avec une souris Bluetooth LE",
+  "Sends SBC and aptX in shorter packets while a Bluetooth LE mouse or trackpad is connected. On by default; a change applies right away, without reconnecting.": "Envoie le SBC et l’aptX en paquets plus courts lorsqu’une souris ou un trackpad Bluetooth LE est connecté. Activé par défaut ; toute modification s’applique aussitôt, sans reconnexion.",
+  "All switches are at their defaults.": "Toutes les options ont leur valeur par défaut.",
+  "Changed: %@": "Modifié : %@",
+  "Reset to Defaults": "Rétablir les valeurs par défaut",
+  "Hide": "Masquer",
+  "Experiments": "Expériences",
+  "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "Pour étudier les coupures ; aucune de ces options n’a prouvé qu’elle les évite. Modifiez une seule option à la fois pour comparer. Masquer ne change pas les options ; cliquez sur la version dans À propos avec la touche Option enfoncée pour les afficher à nouveau.",
+  "Experiments are now in Settings › Advanced": "Les expériences se trouvent maintenant dans Réglages › Avancé",
+  "Experiments are hidden": "Les expériences sont masquées"
 }

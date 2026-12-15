@@ -1,4 +1,5 @@
 #import "StreamController.h"
+#import "BBExperiments.h"
 #import "BBLog.h"
 #include <mach/mach_time.h>
 
@@ -14,6 +15,8 @@
     LinkStatus _sessionStatus;  // Last status the current session reported
     BOOL _releaseNextLink;      // The last session's headphones left (powered off) with the link still up
     uint64_t _launchTicks;
+    BOOL _relinkNext;           // The last session dropped the link to rebuild it
+    SourceTakeover _lastTakeover;
 }
 
 - (instancetype)initWithDevice:(IOBluetoothDevice *)device virtualDevice:(BOOL)virtualDevice {
@@ -22,8 +25,29 @@
         _virtualDevice = virtualDevice;
         _status = LinkStatusStopped;
         _stopCompletions = [NSMutableArray array];
+        (void)[BBExperiments shared];  // Watches the defaults, and posts the notification, only once it exists
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(experimentsDidChange:)
+                                                   name:BBExperimentsDidChangeNotification object:nil];
     }
     return self;
+}
+
+// Posted on whatever thread changed the switch
+- (void)experimentsDidChange:(NSNotification *)notification {
+    NSString *key = notification.userInfo[BBExperimentChangedKey];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf experimentChanged:key]; });
+}
+
+- (void)experimentChanged:(NSString *)key {
+    if (!_running) return;
+    if ([key isEqualToString:BBExperimentShortPacketsKey]) {
+        [_session shortPacketsChanged];
+    } else if ([key isEqualToString:BBExperimentInheritACLPriorityKey]) {
+        // Nothing to redo while the session still waits for the link: the takeover reads the switch when it starts
+        BOOL on = [BBExperiments shared].inheritACLPriority;
+        [_session relinkWithReason:[NSString stringWithFormat:@"inherit-acl-priority turned %@, reconnecting the headphones on a new link", on ? @"on" : @"off"]];
+    }
 }
 
 - (void)report:(LinkStatus)status rate:(double)rate battery:(int)battery {
@@ -73,6 +97,8 @@
     session.waitForLink = !requested;
     session.releaseLingeringLink = !requested && _releaseNextLink;
     _releaseNextLink = NO;
+    session.relinking = requested && _relinkNext;
+    _relinkNext = NO;
     _launchTicks = mach_absolute_time();
     if (_optionsProvider) session.options = _optionsProvider();
     session.desiredSampleRate = _desiredSampleRate;
@@ -112,6 +138,7 @@
     if (generation != _generation) return;
     A2DPSource *ended = _session;
     _session = nil;
+    if (ended.takeover.method != SourceTakeoverNone) _lastTakeover = ended.takeover;
     if (!_running) {
         [self report:LinkStatusStopped rate:0 battery:-1];
         NSArray<dispatch_block_t> *completions = [_stopCompletions copy];
@@ -125,6 +152,12 @@
         return;
     }
     if (exitCode == SourceExitRetryNow) {
+        [self launch];
+        return;
+    }
+    if (exitCode == SourceExitRelink) {
+        _connectRequested = YES;
+        _relinkNext = YES;
         [self launch];
         return;
     }
@@ -209,6 +242,15 @@
 
 - (uint16_t)effectiveMTU {
     return _session.effectiveMTU;
+}
+
+- (uint16_t)channelMTU {
+    return _session.channelMTU;
+}
+
+- (SourceTakeover)takeover {
+    if (_session && _session.takeover.method != SourceTakeoverNone) return _session.takeover;
+    return _lastTakeover;
 }
 
 - (void)braceFor:(double)seconds {
