@@ -55,6 +55,46 @@ enum Snapshot {
         records[devices[0].address] = DeviceRecord(mode: .automatic, preferredCodec: nil, codecs: remote([.aptXHD, .aptX, .aac, .sbc]) + [unsupported])
         records[devices[1].address] = DeviceRecord(mode: .automatic, preferredCodec: .ldac, codecs: remote([.ldac, .aac, .sbc]))
         records[devices[2].address] = DeviceRecord(mode: .system, preferredCodec: nil, codecs: remote([.aac, .sbc]))
+        // Commands, first with nothing installed and nothing written
+        render(HeadsetCommandsSheet(device: devices[1], record: records[devices[1].address]!), model: model,
+               name: "\(language)-connect-commands-empty", directory: directory)
+        // Then two plugins, both switched on: one made for these headphones and one made for others that sets the same thing (it
+        // comes second and loses) and has a group of buttons with the same group name (each plugin's group gets its own line);
+        // and the user's own: one sent on connecting, a button, and one whose text is not valid yet (shows the hint)
+        let pluginFor: (String, String, String, String) -> Data = { id, name, match, buttons in
+            Data("""
+            {"format": 2, "id": "\(id)", "version": "1.2.0", "name": "\(name)",
+             "author": "\(stress ? "Example Headphones Community Contributors and Friends" : "Example")",
+             "description": "\(stress ? "Noise control from the menu, and the sound quality mode these earbuds need before they offer LDAC to a computer that has no companion app of its own." : "Noise control from the menu, and the sound quality mode these earbuds need for LDAC.")",
+             "match": [{"name": "\(match)"}],
+             "commands": [
+              {"name": "Sound quality", "provides": "sound-mode", "trigger": "beforeCodecSelection", "steps": [{"send": "5A 00 06 00 2B A2 01 01 01 B5 EF"}], "success": {"codecOffered": "LDAC"}},
+              \(buttons)
+             ]}
+            """.utf8)
+        }
+        model.plugins.loadPreview([
+            pluginFor("com.example.wh1000", stress ? "Sony WH-1000XM5 and WH-1000XM4: noise control, sound quality mode" : "WH-1000X noise control", "*WH-1000X*", """
+              {"name": "Noise cancelling", "icon": "ear", "group": "anc", "trigger": "button", "steps": [{"send": "5A 00 07 00 2B 04 01 02 01 FF 3C 91"}]},
+              {"name": "Awareness", "icon": "figure.walk", "group": "anc", "trigger": "button", "steps": [{"send": "5A 00 07 00 2B 04 01 02 02 FF 6D C2"}]},
+              {"name": "Off", "group": "anc", "trigger": "button", "steps": [{"send": "5A 00 07 00 2B 04 01 02 00 FF 0F A0"}]}
+            """),
+            pluginFor("com.example.other", "Earbuds sound quality mode", "FreeBuds*", """
+              {"name": "\(stress ? "Low latency for games and video" : "Low latency")", "icon": "gamecontroller", "group": "anc", "trigger": "button", "steps": [{"send": "5A 00 07 00 2B 6C 01 01 01 3C 91"}]},
+              {"name": "Normal", "group": "anc", "trigger": "button", "steps": [{"send": "5A 00 07 00 2B 6C 01 01 00 6D C2"}]}
+            """),
+        ])
+        // How they went: the first plugin worked, a button of the second failed, and a button just clicked shows its mark
+        model.loadPreview(commandOutcomes: [devices[1].address: ["com.example.wh1000#0": .OK, "com.example.other#1": .failed]],
+                          buttonOutcomes: [AppModel.buttonKey(devices[1].address, "com.example.wh1000#1"): .OK])
+        let commandsRecord = DeviceRecord(mode: .automatic, preferredCodec: .ldac, codecs: remote([.ldac, .aac, .sbc]), commands: [
+            HeadsetCommandEntry(name: stress ? "Prioritise sound quality over connection stability" : "Sound quality mode", channel: 0,
+                                hex: "5A 00 06 00 2B A2 01 01 01 B5 EF"),
+            HeadsetCommandEntry(name: stress ? "Equaliser: bass boost, for planes and trains" : "Bass boost", trigger: .button, channel: 0,
+                                hex: "5A 00 07 00 2B 49 01 01 02 FF 3C 91"),
+            HeadsetCommandEntry(name: "", trigger: .streamStart, channel: 16, hex: "5A 0", enabled: false),
+        ], reconnectAfterConnect: true, plugins: ["com.example.wh1000", "com.example.other"])
+        records[devices[1].address] = commandsRecord
         model.devices.loadPreview(devices: devices, records: records)
         let history: [Double] = (0..<60).map { (i: Int) -> Double in
             let wave: Double = 60 * sin(Double(i) / 4)
@@ -107,6 +147,125 @@ enum Snapshot {
         model.loadPreview(status: .failed, configuration: nil, battery: -1, history: [], driver: .current)
         render(MenuContentView(), model: model, name: "\(language)-menu-failed", directory: directory)
 
+
+        // Plugin scenes: a format 3 plugin with six controls (a choice and a toggle the headphones can be asked for, a write-only
+        // toggle, a slider, a remembered stepper, an action) and two critical automatic commands, switched on for the WH-1000XM5
+        let controlsPlugin = Data("""
+            {"format": 3, "requires": ["controls", "frames", "toggle", "choice", "slider", "stepper", "action", "query", "importance", "linkReady", "checksum.crc16-xmodem"],
+             "id": "com.example.anc", "version": "1.0.0", "name": "WH-1000X controls", "author": "Example",
+             "description": "Noise control, low latency, bass and ambient level in the menu.",
+             "match": [{"name": "*WH-1000X*"}],
+             "frames": {"hw": {"layout": "5A {len:u16be} 00 {body} {crc:crc16-xmodem}"}},
+             "controls": [
+              {"id": "anc", "type": "choice", "name": "\(stress ? "Noise control and ambient sound mode" : "Noise control")", "icon": "ear", "provides": "example.anc",
+               "options": [{"value": "anc", "label": "\(stress ? "Noise cancelling (adaptive)" : "Noise cancelling")", "bytes": "01"}, {"value": "aware", "label": "Ambient", "bytes": "02"}, {"value": "off", "label": "Off", "bytes": "00"}],
+               "set": {"frame": "hw", "body": "2B 04 01 01 {bytes}", "ack": {"match": "5A ?? ?? 00 2B 04 *", "timeout": 1}},
+               "query": {"frame": "hw", "body": "2B 2A 01 00", "reply": {"match": "5A ?? ?? 00 2B 2A *", "timeout": 1, "field": {"offset": 8, "type": "u8"}}}},
+              {"id": "low-latency", "type": "toggle", "name": "\(stress ? "Low latency mode for games and video calls" : "Low latency mode")", "icon": "gamecontroller", "on": "01", "off": "00",
+               "set": {"frame": "hw", "body": "2B 6C 01 01 {bytes}"}, "sync": "writeOnly"},
+              {"id": "bass", "type": "slider", "name": "Bass", "min": -6, "max": 6, "step": 1, "unit": "dB", "encode": {"type": "i8"},
+               "set": {"frame": "hw", "body": "2B 49 01 01 {value}", "ack": {"match": "5A ?? ?? 00 2B 49 *", "timeout": 1}}},
+              {"id": "level", "type": "stepper", "name": "Ambient level", "min": 0, "max": 10, "step": 1, "unit": "", "encode": {"type": "u8"},
+               "set": {"frame": "hw", "body": "2B 06 01 01 {value}"}, "sync": "writeOnly", "remember": "device"},
+              {"id": "wear", "type": "toggle", "name": "Pause when taken off", "on": "01", "off": "00",
+               "set": {"frame": "hw", "body": "2B 08 01 01 {bytes}", "ack": {"match": "5A ?? ?? 00 2B 08 *", "timeout": 1}},
+               "query": {"frame": "hw", "body": "2B 09 01 00", "reply": {"match": "5A ?? ?? 00 2B 09 *", "timeout": 1, "field": {"offset": 8, "type": "u8"}}}},
+              {"id": "find", "type": "action", "name": "Play a sound", "icon": "speaker.wave.2", "confirm": "The earbuds play a loud tone.",
+               "steps": [{"send": {"frame": "hw", "body": "01 0D 01 00"}}]}
+             ],
+             "commands": [
+              {"name": "Sound quality mode", "trigger": "beforeCodecSelection", "provides": "example.sound-mode", "importance": "critical",
+               "steps": [{"send": "5A 00 06 00 2B A2 01 01 01 B5 EF"}], "success": {"codecOffered": "LDAC"}},
+              {"name": "Low latency off", "trigger": "linkReady", "importance": "critical", "set": {"control": "low-latency", "value": "off"}}
+             ]}
+            """.utf8)
+        model.plugins.loadPreview([controlsPlugin], unreadable: ["com.example.future": Data("""
+            {"format": 4, "id": "com.example.future", "version": "2.0.0", "name": "Spatial audio", "controls": []}
+            """.utf8)])
+        var pluginRecord = commandsRecord
+        pluginRecord.plugins = ["com.example.anc"]
+        var pluginRecords = records
+        pluginRecords[devices[1].address] = pluginRecord
+        model.devices.loadPreview(devices: devices, records: pluginRecords)
+        model.settings.activeDevice = devices[1].address
+        model.loadPreview(status: .streaming, configuration: ldac, battery: 80, history: history, driver: .current)
+        let unknown = HeadsetControlState.unknown()
+        func known(_ value: Any, _ known: HeadsetControlKnown, _ basis: HeadsetControlBasis) -> HeadsetControlState {
+            unknown.withKnown(known, value: value, basis: basis, at: 0)
+        }
+        let normal: [String: HeadsetControlState] = [
+            "com.example.anc/anc": known("anc", .confirmed, .query),
+            "com.example.anc/low-latency": known("on", .assumed, .sentNoAck),
+            "com.example.anc/bass": known(NSNumber(value: 2), .confirmed, .ack),
+            "com.example.anc/level": known(NSNumber(value: 4), .assumed, .restored),
+            "com.example.anc/wear": known("on", .confirmed, .query),
+        ]
+        // What ran, for the log in Settings and the diagnostic report
+        let ancPlugin = model.plugins.plugin("com.example.anc")
+        func entry(_ command: HeadsetCommand?, _ source: PluginLogEntry.Source, _ outcome: HeadsetCommandOutcome, _ failure: HeadsetFailureKind,
+                   sent: String, reply: String?, seconds: Double?, ago: Double) -> PluginLogEntry? {
+            guard let command else { return nil }
+            let report = HeadsetCommandReport(outcome: outcome, failure: failure, detail: failure == .none ? "" : "no answer within 1 s",
+                                              sent: HeadsetCommand.data(fromHex: sent), reply: reply.flatMap { HeadsetCommand.data(fromHex: $0) },
+                                              attempts: failure == .none ? 1 : 2)
+            return PluginLogEntry(date: Date().addingTimeInterval(-ago), address: devices[1].address, command: command, source: source,
+                                  duration: seconds, report: report)
+        }
+        let ancWrite = ancPlugin?.control(withIdentifier: "anc")?.writeCommand(forValue: "anc", error: nil)
+        let log = [
+            entry(ancPlugin?.commands.first, .automatic(.beforeCodecSelection), .failed, .noReply, sent: "5A 00 06 00 2B A2 01 01 01 B5 EF",
+                  reply: nil, seconds: nil, ago: 300),
+            entry(ancPlugin?.commands.last, .automatic(.linkReady), .sent, .none, sent: "5A 00 06 00 2B 6C 01 01 00 B4 30", reply: nil,
+                  seconds: nil, ago: 290),
+            entry(ancWrite, .control, .OK, .none, sent: "5A 00 06 00 2B 04 01 01 01 78 00", reply: "5A 00 05 00 2B 04 01 00 3F 1A",
+                  seconds: 0.084, ago: 60),
+            entry(ancPlugin?.commands.first, .test, .OK, .none, sent: "5A 00 06 00 2B A2 01 01 01 B5 EF", reply: nil, seconds: 1.21, ago: 20),
+        ].compactMap { $0 }
+
+        // Scene 9: plugin controls, five or more of them: the first three and "Show 3 more controls"
+        model.loadPreview(controlStates: normal, linkUp: true, log: log)
+        render(MenuContentView(), model: model, name: "\(language)-menu-plugin-controls", directory: directory)
+        render(HeadsetPluginControlsSection(startsExpanded: true).padding(12), model: model, name: "\(language)-menu-plugin-controls-expanded",
+               directory: directory, width: 348)
+
+        // Scene 10: both critical automatic commands failed on this connection: one notice for both, and the dot on the icon
+        let monitor = HeadsetHealthMonitor(clock: HeadsetMainQueueClock.shared())
+        for command in ancPlugin?.commands ?? [] {
+            let failure: HeadsetFailureKind = command.trigger == .beforeCodecSelection ? .successNotMet : .channelRefused
+            monitor.record(HeadsetCommandReport(outcome: .failed, failure: failure, detail: "", sent: nil, reply: nil, attempts: 2),
+                           of: command, address: devices[1].address)
+        }
+        model.loadPreview(controlStates: normal, linkUp: true, healthEvents: monitor.events(forAddress: devices[1].address), log: log)
+        render(MenuContentView(), model: model, name: "\(language)-menu-plugin-banner", directory: directory)
+
+        // Scene 11: a write-only toggle not known yet, a slider not known, and a write of the choice the headphones refused (back
+        // to what they had confirmed, with the reason under it)
+        var failed = normal
+        failed["com.example.anc/anc"] = known("anc", .confirmed, .query)
+            .withError(HeadsetControlError(kind: .nack, at: 1, detail: "the headphones refused the value"))
+        failed["com.example.anc/low-latency"] = unknown
+        failed["com.example.anc/bass"] = unknown
+        model.loadPreview(controlStates: failed, linkUp: true, log: log)
+        render(MenuContentView(), model: model, name: "\(language)-menu-plugin-writeonly", directory: directory)
+
+        // Scene 12: the headphones can't be reached: the controls dimmed, with what to do
+        model.loadPreview(status: .standby, configuration: nil, battery: -1, history: [], driver: .current)
+        model.loadPreview(controlStates: normal, linkUp: false, log: log)
+        render(MenuContentView(), model: model, name: "\(language)-menu-plugin-unavailable", directory: directory)
+
+        // Plugins pane (Installed & Activity tabs), one plugin's details (Overview & Activity), and a sample diagnostic report
+        model.loadPreview(status: .streaming, configuration: ldac, battery: 80, history: history, driver: .current)
+        model.loadPreview(controlStates: normal, linkUp: true, healthEvents: monitor.events(forAddress: devices[1].address), log: log)
+        render(PluginsSettingsPane(initialTab: .installed), model: model, name: "\(language)-settings-plugins", directory: directory, width: 560, height: 560, pages: true)
+        render(PluginsSettingsPane(initialTab: .activity), model: model, name: "\(language)-settings-plugins-activity", directory: directory, width: 560, height: 560, pages: true)
+        render(PluginDetailSheet(pluginID: "com.example.anc", initialTab: .overview), model: model, name: "\(language)-plugin-details", directory: directory, pages: true)
+        render(PluginDetailSheet(pluginID: "com.example.anc", initialTab: .activity), model: model, name: "\(language)-plugin-details-activity", directory: directory, pages: true)
+        model.prepareEditPluginInStudio("com.example.anc")
+        render(PluginStudioWindow(), model: model, name: "\(language)-plugin-studio", directory: directory, width: 1080, height: 700)
+        try? Diagnostics.pluginReport(model).write(to: directory.appendingPathComponent("\(language)-plugin-report.md"), atomically: true, encoding: .utf8)
+        model.loadPreview(controlStates: [:], linkUp: false)
+        model.devices.loadPreview(devices: devices, records: records)
+
         // Settings panes
         model.settings.activeDevice = devices[0].address
         model.loadPreview(status: .streaming, configuration: aptx, battery: 35, history: history, driver: .current)
@@ -120,6 +279,8 @@ enum Snapshot {
         // No height for the About pane: the Settings window sizes itself to its ideal height, so capture at the ideal height here too to get the same wrapping and truncation as the real window
         render(AboutPane(), model: model, name: "\(language)-settings-about", directory: directory, width: 560)
         render(NoticesSheet(), model: model, name: "\(language)-notices", directory: directory, width: 680, height: 520)
+        render(HeadsetCommandsSheet(device: devices[1], record: commandsRecord), model: model, name: "\(language)-connect-commands",
+               directory: directory, pages: true)
         // Sample contents of "Copy Diagnostics" on the About pane
         try? model.diagnostics.write(to: directory.appendingPathComponent("\(language)-diagnostics.txt"), atomically: true, encoding: .utf8)
         // Pairing window: found devices and the pairing status line

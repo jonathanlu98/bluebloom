@@ -1,6 +1,7 @@
 load("@rules_apple//apple:macos.bzl", "macos_application")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
+load("@rules_swift//swift:swift_test.bzl", "swift_test")
 
 # Small Objective-C helpers used by the UI layer: headphone volume sync, reading the format of Apple Music's current track
 objc_library(
@@ -127,4 +128,18 @@ macos_application(
         ":AppLib",
         "//:optional_codecs",
     ],
+)
+
+# Standalone lossless round-trip test for Plugin Studio's Format 3 PluginDraft model
+swift_test(
+    name = "plugin_draft_test",
+    size = "small",
+    srcs = [
+        "Sources/Studio/Model/JSONValue.swift",
+        "Sources/Studio/Model/PluginDraft.swift",
+        "Sources/Studio/Model/PluginDraftCodec.swift",
+        "Tests/PluginDraftTests.swift",
+    ],
+    copts = ["-swift-version", "5"],
+    deps = ["//Engine"],
 )

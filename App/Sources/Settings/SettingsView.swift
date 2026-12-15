@@ -1,16 +1,25 @@
-// Settings window: General, Codecs, Audio, Devices, Advanced, About.
+// Settings window: General, Codecs, Audio, Devices, Plugins, Advanced, About.
 import BlueBloomEngine
 import SwiftUI
 
+// The panes of the Settings window; the selected one is kept in AppModel so the menu can open Plugins
+enum SettingsTab: String, Hashable {
+    case general, codecs, audio, devices, plugins, advanced, about
+}
+
 struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+
     var body: some View {
-        TabView {
-            GeneralPane().tabItem { Label("General", systemImage: "gearshape") }
-            CodecsPane().tabItem { Label("Codecs", systemImage: "waveform") }
-            AudioPane().tabItem { Label("Audio", systemImage: "hifispeaker") }
-            DevicesPane().tabItem { Label("Devices", systemImage: "headphones") }
-            AdvancedPane().tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
-            AboutPane().tabItem { Label("About", systemImage: "info.circle") }
+        @Bindable var model = model
+        TabView(selection: $model.settingsTab) {
+            GeneralPane().tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
+            CodecsPane().tabItem { Label("Codecs", systemImage: "waveform") }.tag(SettingsTab.codecs)
+            AudioPane().tabItem { Label("Audio", systemImage: "hifispeaker") }.tag(SettingsTab.audio)
+            DevicesPane().tabItem { Label("Devices", systemImage: "headphones") }.tag(SettingsTab.devices)
+            PluginsSettingsPane().tabItem { Label("Plugins", systemImage: "puzzlepiece.extension") }.tag(SettingsTab.plugins)
+            AdvancedPane().tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }.tag(SettingsTab.advanced)
+            AboutPane().tabItem { Label("About", systemImage: "info.circle") }.tag(SettingsTab.about)
         }
         .frame(width: 560)
         .background(NoInitialFocus())
@@ -383,6 +392,27 @@ struct DeviceSettingsSection: View {
             }
             if !record.codecs.isEmpty {
                 Button("Forget Detected Codecs") { model.devices.forgetCodecs(for: device.address) }
+            }
+            // Plugins (and any legacy custom commands) are managed together in the Plugins pane
+            let plugins = record.plugins.compactMap { model.plugins.plugin($0)?.name }
+            LabeledContent {
+                HStack {
+                    if !plugins.isEmpty {
+                        Text(verbatim: plugins.joined(separator: ", "))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if !record.commands.isEmpty {
+                        let count = String(record.commands.count)
+                        Text("\(count) custom commands").foregroundStyle(.secondary)
+                    } else {
+                        Text("None").foregroundStyle(.secondary)
+                    }
+                    Button("Plugins…") { model.showPluginSettings() }
+                        .fixedSize()
+                }
+            } label: {
+                Text("Plugins")
             }
         } header: {
             HStack {
