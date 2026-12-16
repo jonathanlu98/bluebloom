@@ -10,7 +10,7 @@ The third 1.2.0 pre-release, combining the experimental LHDC V5 track (`1.2.0-al
 
 - Headset plugin system (format 3, #14): declarative `.bbplugin` files supporting RFCOMM SPP and vendor services, reusable frame templates and checksums (`xor8`, `crc16-xmodem`), native menu bar controls (`toggle`, `choice`, `slider`, `stepper`, `action`), linked control refresh (`refreshControls`), `beforeCodecSelection` hooks (`when`, `then`, `success`, `importance`, `retry`, `backoff`), a per-device serial control channel, health monitoring, and multi-language labels across 8 languages.
 - Plugin Studio and Settings › Plugins: resizable 3-column editor for creating and inspecting format 3 plugins visually or as JSON, with a live 348 pt menu bar preview, offline Dry Run and Mock RX testing, legacy command migration, execution diagnostics, and full 8-language localization.
-- Bundled 8-language example plugins in `docs/plugins/`: `focal-bathys.bbplugin` (ANC/Transparency, ANC Strength, Logo Backlight, Custom EQ, 5-band EQ sliders and flat reset — tested on Focal Bathys) and `huawei-freebuds-sound-quality.bbplugin` (sound-quality priority hook for LDAC — not yet confirmed on a Mac).
+- Bundled 8-language example plugins in `docs/plugins/`: `focal-bathys.bbplugin` (ANC/Transparency, ANC Strength, Logo Backlight, Custom EQ, 5-band EQ sliders and flat reset — tested on Focal Bathys) and `huawei-freebuds-sound-quality.bbplugin` (sound-quality priority hook for LDAC — tested on HUAWEI FreeBuds Pro 5).
 - Bluetooth LE HID coexistence improvements and experimental switches in Settings › Advanced › Experiments (#18): eased Bluetooth LE mouse and keyboard coexistence, added opt-in switches for native A2DP silence warmup (ACL high-priority inheritance) and 2-DH3 packet cap, and included coexistence status in Diagnostics.
 
 ### Changed
@@ -29,8 +29,7 @@ The third 1.2.0 pre-release, combining the experimental LHDC V5 track (`1.2.0-al
 
 ### Known issues
 
-- `docs/plugins/huawei-freebuds-sound-quality.bbplugin` has not been confirmed on real hardware yet.
-- Otherwise the same as 1.2.0-alpha.2.
+- Same as 1.2.0-alpha.2.
 
 ## [1.2.0-alpha.2] - 2026-12-10
 
