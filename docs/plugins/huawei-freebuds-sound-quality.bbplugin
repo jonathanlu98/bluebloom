@@ -15,14 +15,14 @@
     "es": "HUAWEI FreeBuds: priorizar la calidad de sonido"
   },
   "description": {
-    "en": "Asks the earbuds to prioritise sound quality over connection stability, the setting their phone app has, so that they offer LDAC, and puts the setting in the menu. Not yet confirmed on a Mac.",
-    "zh-Hans": "让耳机切换到“音质优先”（手机 App 里的那个开关），这样耳机才会提供 LDAC，并在菜单里提供这个设置。尚未在 Mac 上验证。",
-    "zh-Hant": "讓耳機切換到「音質優先」（手機 App 裡的那個開關），這樣耳機才會提供 LDAC，並在選單中提供此設定。尚未在 Mac 上驗證。",
-    "ja": "スマートフォンアプリにある設定と同様に、接続安定性より音質を優先するようイヤホンに要求して LDAC を有効にし、その設定をメニューに追加します。Mac での実機確認は未完了です。",
-    "ko": "휴대폰 앱의 설정과 마찬가지로 연결 안정성보다 음질을 우선하도록 이어버드에 요청해 LDAC를 지원하게 하고, 메뉴에 해당 설정을 추가합니다. Mac에서는 아직 검증되지 않았습니다.",
-    "de": "Weist die Ohrhörer wie in der Smartphone-App an, Klangqualität gegenüber Verbindungsstabilität zu bevorzugen, damit sie LDAC anbieten, und stellt die Einstellung im Menü bereit. Auf dem Mac noch nicht bestätigt.",
-    "fr": "Demande aux écouteurs de privilégier la qualité sonore par rapport à la stabilité de connexion, comme dans l’application mobile, afin qu’ils proposent le LDAC, et ajoute ce réglage au menu. Pas encore confirmé sur Mac.",
-    "es": "Indica a los auriculares que prioricen la calidad de sonido frente a la estabilidad de conexión, como en su app móvil, para que ofrezcan LDAC, y añade el ajuste al menú. Aún no confirmado en Mac."
+    "en": "Asks the earbuds to prioritise sound quality over connection stability, the setting their phone app has, so that they offer LDAC, and puts the setting in the menu. Tested on HUAWEI FreeBuds Pro 5.",
+    "zh-Hans": "让耳机切换到“音质优先”（手机 App 里的那个开关），这样耳机才会提供 LDAC，并在菜单里提供这个设置。已在 HUAWEI FreeBuds Pro 5 实测通过。",
+    "zh-Hant": "讓耳機切換到「音質優先」（手機 App 裡的那個開關），這樣耳機才會提供 LDAC，並在選單中提供此設定。已在 HUAWEI FreeBuds Pro 5 實測通過。",
+    "ja": "スマートフォンアプリにある設定と同様に、接続安定性より音質を優先するようイヤホンに要求して LDAC を有効にし、その設定をメニューに追加します。HUAWEI FreeBuds Pro 5 で実機確認済み。",
+    "ko": "휴대폰 앱의 설정과 마찬가지로 연결 안정성보다 음질을 우선하도록 이어버드에 요청해 LDAC를 지원하게 하고, 메뉴에 해당 설정을 추가합니다. HUAWEI FreeBuds Pro 5에서 실기 확인됨.",
+    "de": "Weist die Ohrhörer wie in der Smartphone-App an, Klangqualität gegenüber Verbindungsstabilität zu bevorzugen, damit sie LDAC anbieten, und stellt die Einstellung im Menü bereit. Auf HUAWEI FreeBuds Pro 5 getestet.",
+    "fr": "Demande aux écouteurs de privilégier la qualité sonore par rapport à la stabilité de connexion, comme dans l’application mobile, afin qu’ils proposent le LDAC, et ajoute ce réglage au menu. Testé sur HUAWEI FreeBuds Pro 5.",
+    "es": "Indica a los auriculares que prioricen la calidad de sonido frente a la estabilidad de conexión, como en su app móvil, para que ofrezcan LDAC, y añade el ajuste al menú. Probado en HUAWEI FreeBuds Pro 5."
   },
   "author": "Blue Bloom",
   "match": [
