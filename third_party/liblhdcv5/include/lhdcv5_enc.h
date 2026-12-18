@@ -1,5 +1,7 @@
 /*
  * LHDC V5 (lossy) Bluetooth audio encoder, portable C99.
+ * Modified by Blue Bloom (see ../VERSION): LHDC_QUALITY_CUSTOM, LHDC_BITRATE_KBPS_MIN/MAX, lhdcv5_enc_set_bitrate_kbps and
+ * lhdcv5_enc_frame_bytes.
  *
  * Copyright (C) 2025, The Android Open Source Project
  *
@@ -91,7 +93,12 @@ extern "C" {
 #define LHDC_QUALITY_MAX_BITRATE 12u
 #define LHDC_QUALITY_AUTO 13u
 #define LHDC_QUALITY_UNLIMIT 14u
+#define LHDC_QUALITY_CUSTOM 15u /* Blue Bloom: bitrate set in kbps (lhdcv5_enc_set_bitrate_kbps) */
 #define LHDC_QUALITY_INVALID 130u
+
+/* Blue Bloom: range of lhdcv5_enc_set_bitrate_kbps; the core rejects targets above 1 Mbps */
+#define LHDC_BITRATE_KBPS_MIN 64u
+#define LHDC_BITRATE_KBPS_MAX 1000u
 
 /* MTU sizes */
 #define LHDC_MTU_MIN 300u
@@ -165,6 +172,18 @@ int32_t lhdcv5_enc_encode(lhdcv5_enc_t *h, const uint8_t *in_pcm, size_t in_pcm_
 /* Bitrate control */
 int32_t lhdcv5_enc_set_bitrate_index(lhdcv5_enc_t *h, uint32_t bitrate_inx,
                                      bool update_quality_status);
+/*
+ * Blue Bloom: set the target bitrate directly, LHDC_BITRATE_KBPS_MIN..MAX kbps and within the bitrates of the current
+ * min/max indexes; the frame must fit the MTU given to init (LHDC_FRET_BUF_NOT_ENOUGH otherwise). Like
+ * lhdcv5_enc_set_bitrate_index it takes effect at the next frame boundary where the packet queue is empty, so a
+ * packet never mixes frame sizes. On success get_quality_mode reports LHDC_QUALITY_CUSTOM.
+ */
+int32_t lhdcv5_enc_set_bitrate_kbps(lhdcv5_enc_t *h, uint32_t bitrate_kbps);
+/*
+ * Blue Bloom: exact size in bytes of one stereo LHDC frame (its 2-byte frame header included; A2DP payload and RTP
+ * headers excluded) at a sample rate and bitrate, as the encoder will produce it.
+ */
+int32_t lhdcv5_enc_frame_bytes(uint32_t sample_rate, uint32_t bitrate_kbps, uint32_t *frame_bytes);
 int32_t lhdcv5_enc_set_max_bitrate_index(lhdcv5_enc_t *h, uint32_t max_bitrate_inx);
 int32_t lhdcv5_enc_set_min_bitrate_index(lhdcv5_enc_t *h, uint32_t min_bitrate_inx);
 int32_t lhdcv5_enc_get_bitrate_index(const lhdcv5_enc_t *h, uint32_t bitrate_kbps,

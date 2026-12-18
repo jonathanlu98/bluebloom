@@ -13,7 +13,8 @@ static const double kProbeHoldSeconds = 30;
 static const double kBackoffInitial = 30;
 static const double kBackoffMax = 300;
 // A raise to a tier this many times the bitrate of the one below is a big step: it fails more often and costs more when it does than
-// the small steps of other ladders (LDAC at most 1.5x). LHDC V5 has no tier between 480/500 and 900 kbps. Once a big step has failed
+// the small steps of other ladders (LDAC at most 1.5x). It applies to any ladder with such a step; LHDC V5 had one (480/500 → 900 kbps)
+// until it got the tiers in between (CodecLHDCV5.m), which is where the observation below comes from. Once a big step has failed
 // kBigStepFailures times in a row its lockout keeps doubling up to kBigStepBackoffMax instead of stopping at BackoffMax(); a change of
 // radio conditions (restartProbing) still has it tried again at once. Observed 2026-12-10 (MacBook Pro M1 Pro, LHDC V5 earbuds): the link
 // never held 900 kbps, and with the 300 s cap every raise to it failed within 0.2-0.7 s, 11 times in 53 minutes, each with a short stall
@@ -27,7 +28,12 @@ static const double kSavedResultsMaxAge = 600;
 // (A2DPSlowRecoveryCached): wait longer before trying a higher tier and much longer after a failed attempt, so the bitrate
 // does not bounce between two tiers under radio coexistence
 static BOOL UseSlowRecovery(void) { return A2DPSlowRecoveryCached(); }
-static double RaiseSeconds(void) { return UseSlowRecovery() ? 15 : kRaiseSeconds; }
+// requested: the adapter's raiseInterval; 0 keeps the defaults above, otherwise it applies as is and doubles under slow recovery
+static double RaiseSeconds(double requested) {
+    BOOL slow = UseSlowRecovery();
+    if (requested > 0) return slow ? requested * 2 : requested;
+    return slow ? 15 : kRaiseSeconds;
+}
 static double ProbeHoldSeconds(void) { return UseSlowRecovery() ? 60 : kProbeHoldSeconds; }
 static double BackoffInitial(void) { return UseSlowRecovery() ? 120 : kBackoffInitial; }
 static double BackoffMax(void) { return UseSlowRecovery() ? 600 : kBackoffMax; }
@@ -276,14 +282,15 @@ static os_unfair_lock gSavedLock = OS_UNFAIR_LOCK_INIT;
         for (int j = i; j < _tierCount; j++) _states[j] = (TierState){ 0 };
         break;
     }
-    if (depth == 0 && _clock - _calmSince >= RaiseSeconds() && _tier > _topTier) {
+    double raiseSeconds = RaiseSeconds(_raiseInterval);
+    if (depth == 0 && _clock - _calmSince >= raiseSeconds && _tier > _topTier) {
         int tier = _tier - 1;
         if (_states[tier].lockedUntil > _clock) return NO;
         if (_clock < _braceUntil && tier < _braceTier) return NO;
         _states[tier].onTrial = true;
         _states[tier].trialStart = _clock;
         _calmSince = _clock;
-        [self moveTo:tier reason:[NSString stringWithFormat:@"no backlog for %.0f s", RaiseSeconds()]];
+        [self moveTo:tier reason:[NSString stringWithFormat:@"no backlog for %.0f s", raiseSeconds]];
         return YES;
     }
     return NO;

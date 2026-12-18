@@ -1083,8 +1083,10 @@ static void lhdc_enc_top(const int32_t *data_in, int32_t *data_l_out_size,
   fdata_all_buffer->frame_count += 1;
 }
 
-static int32_t lhdc_enc_lossy_nbyte_num_read(int32_t channel, int32_t khz, int32_t ms,
-                                             int32_t bitrate) {
+/* Blue Bloom: was static lhdc_enc_lossy_nbyte_num_read; exported unchanged so lhdcv5_enc_frame_bytes reports the exact
+ * per-channel size the encoder will use. */
+int32_t lv5e_enc_lossy_channel_bytes(int32_t channel, int32_t khz, int32_t ms,
+                                     int32_t bitrate) {
   int32_t frame_len = bitrate * ms / (8 * 1000 * 10 * channel);
   if (khz == 44100) {
     frame_len = bitrate * ms / (735 * 100 * channel);
@@ -1101,7 +1103,7 @@ int lv5e_enc_init(int32_t channel, int32_t resolution, int32_t khz, int32_t ms,
       ms != 50 || bitrate < 0 || bitrate > 1000000) {
     return -1;
   }
-  frame_len = lhdc_enc_lossy_nbyte_num_read(channel, khz, ms, bitrate);
+  frame_len = lv5e_enc_lossy_channel_bytes(channel, khz, ms, bitrate);
   ctx->hdr_s.enc_frm_len_provided = frame_len;
   if (lhdc_enc_lossy_start(ctx, channel, resolution, khz, ms, frame_len) < 0) {
     return -1;
@@ -1125,7 +1127,7 @@ int lv5e_enc_set_bitrate(int32_t bitrate, lv5e_enc_context_t *ctx) {
   khz = fdata_all_buffer->khz;
   ms = fdata_all_buffer->ms;
   header = &ctx->hdr_s;
-  frame_len = lhdc_enc_lossy_nbyte_num_read(channel, khz, ms, bitrate);
+  frame_len = lv5e_enc_lossy_channel_bytes(channel, khz, ms, bitrate);
   header->enc_frm_len_provided = frame_len;
   header->enc_frm_len_need_update = 1;
   if (lv5e_enc_lossy_frame_length_program(frame_len, &ctx->ebuffer) < 0) {

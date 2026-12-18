@@ -220,7 +220,15 @@ double A2DPBestSampleRate(NSArray<NSNumber *> *rates, double desired, BOOL stric
     // With a codec information element, re-recognize it against the current registry: codec plugins linked in later are recognized
     // and selectable right away; codecs not built into this build show as the codec ID
     NSData *element = [coder decodeObjectOfClass:NSData.class forKey:@"element"];
-    if (element.length >= 2) return [A2DPCodec remoteCodecForElement:element];
+    if (element.length >= 2) {
+        // An element several codecs recognize: come back as the codec that was saved when it still recognizes the element
+        NSArray<RemoteCodec *> *matches = [A2DPCodec remoteCodecsForElement:element];
+        NSString *saved = [coder decodeObjectOfClass:NSString.class forKey:@"codec"];
+        for (RemoteCodec *match in matches) {
+            if (saved && [match.codec isEqualToString:saved]) return match;
+        }
+        return matches.firstObject;
+    }
     return [self initWithCodec:[coder decodeObjectOfClass:NSString.class forKey:@"codec"]
                           name:[coder decodeObjectOfClass:NSString.class forKey:@"name"] ?: @"?"
                    sampleRates:[coder decodeArrayOfObjectsOfClass:NSNumber.class forKey:@"rates"] ?: @[]
@@ -287,10 +295,23 @@ static NSMutableArray<Class> *gCodecClasses;
     return [NSString stringWithFormat:@"%02X", info[1]];
 }
 
++ (NSArray<RemoteCodec *> *)remoteCodecsForElement:(NSData *)element {
+    NSMutableArray<RemoteCodec *> *codecs = [NSMutableArray array];
+    if (element.length >= 2) {
+        for (A2DPCodec *codec in [self allCodecs]) {
+            if (![codec matchesElement:element]) continue;
+            [codecs addObject:[[RemoteCodec alloc] initWithCodec:codec.identifier name:codec.displayName
+                                                     sampleRates:[codec sampleRatesInCapability:element] element:element]];
+        }
+    }
+    if (codecs.count == 0) {
+        [codecs addObject:[[RemoteCodec alloc] initWithCodec:nil name:[self nameForElement:element] sampleRates:@[] element:element]];
+    }
+    return codecs;
+}
+
 + (RemoteCodec *)remoteCodecForElement:(NSData *)element {
-    A2DPCodec *codec = [self codecForElement:element];
-    return [[RemoteCodec alloc] initWithCodec:codec.identifier name:[self nameForElement:element]
-                                  sampleRates:codec ? [codec sampleRatesInCapability:element] : @[] element:element];
+    return [self remoteCodecsForElement:element].firstObject;
 }
 
 + (NSString *)describeElement:(NSData *)element {
