@@ -2,6 +2,33 @@
 
 All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0, and versions with a suffix such as 1.2.0-alpha.1, are pre-releases.
 
+## [1.2.0-alpha.4] - 2026-12-17
+
+The fourth 1.2.0 pre-release, collecting what came after `1.2.0-alpha.3`: LHDC V5 adaptive bitrate improvements (#12), a fix for ACL priority warmup on passive and power-cycle reconnects (#18), and headset plugin documentation updates (#14). Like earlier alphas, Blue Bloom's update check won't offer it to anyone. To go back, install 1.1.2 from Releases over this version.
+
+### Changed
+
+- LHDC V5 adaptive bitrate and tiers (#12, thanks to Ryan83602 for the idea of intermediate LHDC V5 bitrates and duration-normalized congestion checks):
+  - New 525, 550, 600, 700, 750, 800, 825 and 850 kbps tiers remove the single jump from 480/500 to 900 kbps that made the packet rate spike and fall back again and again. A new 1000 kbps tier can always be picked as a fixed bitrate; at 96 kHz adaptive bitrate can reach it too when the headphones don't limit the bitrate and the MTU allows it, while below 96 kHz adaptive bitrate still stops at 900 kbps, following Savitech's rules.
+  - Adaptive bitrate measures congestion in 10 ms units of audio, whatever the packet duration, and confirms it over a 60/125 ms window: a shallow or unconfirmed backlog holds off the next step up without causing a step down. LHDC V5 now tries a step up after 4 seconds (8 seconds when recovering slowly), and quality changes take effect in place, mid-stream.
+  - The encoder checks the exact frame size against the MTU. The 16 AOSP Rust reference digests still match byte for byte, and an independent LHDC V5 decoder confirmed every fixed tier from 525 to 1000 kbps and adaptive switches mid-stream.
+- Codec discovery and UI: one A2DP endpoint (SEID) can now match several codecs, preferring endpoints with usable sample rates. The menu and Settings only offer codecs with usable sample rates, and the dropout hint for high fixed bitrates and the Adaptive explanation in Settings show only where they help.
+
+### Fixed
+
+- ACL priority warmup on passive and power-cycle reconnects (#18): with *Inherit the link priority from macOS* on (Settings › Advanced › Experiments), turning the headphones off and on or letting them reconnect on their own no longer skips the native silence warmup because Blue Bloom raced macOS with `openChannel` (PSM 25) every 40 ms. Blue Bloom now waits for macOS to set up the link and takes over in place after the native silence warmup. It returns to Standby if the link drops unexpectedly, falls back after 8 seconds without audio, and skips the passive takeover once after it fails, so a failure can't turn into a disconnect loop.
+- Docs (#14): updated `huawei-freebuds-sound-quality.bbplugin` and its documentation to note that it was tested on HUAWEI FreeBuds Pro 5 (firmware 7.0.0.350).
+
+### How to help
+
+- **LHDC V5 (#12)**: the 525–850 and 1000 kbps tiers still need testing with more real LHDC V5 headphones and firmware. Please check whether Adaptive plays smoothly and whether it still jumps back and forth between 500 and 900 kbps. If your headphones' firmware doesn't accept the intermediate bitrates, switch back to a standard fixed tier (320, 500 or 900 kbps) and share your Diagnostics zip in #12.
+- **BLE coexistence and reconnects (#18)**: with *Inherit the link priority from macOS* on, please check whether turning the headphones off and on, or letting them reconnect on their own, still keeps Bluetooth LE peripherals smooth, and report in #18.
+
+### Known issues
+
+- The intermediate LHDC V5 bitrates and 1000 kbps haven't been tested with headphones from several brands yet (#12).
+- Otherwise the same as 1.2.0-alpha.3 and 1.2.0-alpha.2.
+
 ## [1.2.0-alpha.3] - 2026-12-15
 
 The third 1.2.0 pre-release, combining the experimental LHDC V5 track (`1.2.0-alpha.2`) with the latest `main` fixes (#15, #18) and the new headset plugin system (#14). Like earlier alphas, Blue Bloom's update check won't offer it to anyone. To go back, install 1.1.2 from Releases over this version.
