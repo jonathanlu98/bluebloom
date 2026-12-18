@@ -41,6 +41,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <objc/runtime.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
@@ -61,6 +62,7 @@
 #import "MediaStreamer.h"
 #import "NativeWarmup.h"
 #import "RateConverter.h"
+#import "StreamController.h"
 #import "SystemAudio.h"
 #import "TestSources.h"
 #include "ldac_a2dp.h"
@@ -2501,6 +2503,821 @@ static int TestNativeWarmup(void) {
     return failures;
 }
 
+#pragma mark - Passive system-first warmup state machine (GitHub issue #18)
+
+// Private methods driven by offline tests without live XPC/CoreAudio/IOBluetooth calls
+@interface A2DPSource (PassiveWarmupTest)
+- (void)startRoundPagingAfter:(double)pageDelay;
+- (void)signalTick;
+- (void)handlePeerConnected:(nullable NSUUID *)device;
+- (void)waitForSystemConnection:(NSUInteger)generation;
+- (void)takeOverWhenSystemGone:(NSUInteger)generation;
+- (void)restartRound:(NSString *)reason;
+- (void)session:(ClassicSession *)session opened:(int)result cid:(uint16_t)cid mtu:(uint16_t)mtu fd:(int)fd;
+@end
+
+@interface StreamController (PassiveWarmupTest)
+- (void)session:(NSUInteger)generation endedWithCode:(int)exitCode;
+@end
+
+@interface FakeClassicSession : NSObject
+@property (nonatomic, copy) NSString *label;
+@property (nonatomic) BOOL ready;
+@property (nonatomic) BOOL openInFlight;
+@property (nonatomic) int64_t linkState;
+@property (nonatomic) NSUInteger linkStateCalls;
+@property (nonatomic, copy, nullable) void (^peerConnectedHandler)(NSUUID *_Nullable device);
+@property (nonatomic) NSUInteger openChannelCalls;
+@property (nonatomic) uint16_t lastOpenPSM;
+@property (nonatomic, copy, nullable) ChannelOpenHandler lastOpenHandler;
+@property (nonatomic) NSUInteger closeChannelCalls;
+@property (nonatomic) NSUInteger connectDeviceCalls;
+@property (nonatomic) NSUInteger cancelConnectionCalls;
+@property (nonatomic) NSUInteger invalidateCalls;
+- (int64_t)linkStateForAddress:(NSString *)address;
+- (void)connectDevice:(NSUUID *)device;
+- (void)cancelConnection:(NSUUID *)device;
+- (void)openChannel:(NSUUID *)device psm:(uint16_t)psm handler:(ChannelOpenHandler)handler;
+- (void)closeChannel:(NSUUID *)device psm:(uint16_t)psm;
+- (void)closeRFCOMM:(NSUUID *)device channel:(uint8_t)channel;
+- (void)invalidate;
+@end
+
+@implementation FakeClassicSession
+- (instancetype)init {
+    if ((self = [super init])) {
+        _label = @"fake session 0";
+        _ready = YES;
+    }
+    return self;
+}
+- (int64_t)linkStateForAddress:(NSString *)address {
+    _linkStateCalls++;
+    return _linkState;
+}
+- (void)connectDevice:(NSUUID *)device { _connectDeviceCalls++; }
+- (void)cancelConnection:(NSUUID *)device { _cancelConnectionCalls++; }
+- (void)openChannel:(NSUUID *)device psm:(uint16_t)psm handler:(ChannelOpenHandler)handler {
+    _openChannelCalls++;
+    _lastOpenPSM = psm;
+    _lastOpenHandler = [handler copy];
+}
+- (void)closeChannel:(NSUUID *)device psm:(uint16_t)psm { _closeChannelCalls++; }
+- (void)closeRFCOMM:(NSUUID *)device channel:(uint8_t)channel {}
+- (void)invalidate { _invalidateCalls++; }
+@end
+
+@interface FakeAudioGuard : NSObject
+@property (nonatomic) BOOL hasDevice;
+@property (nonatomic) BOOL hasMusic;
+@property (nonatomic) AudioObjectID musicDevice;
+- (BOOL)systemHasHeadphonesDevice;
+- (BOOL)systemHasHeadphonesMusicOutput;
+- (AudioObjectID)musicOutputDevice;
+- (void)stop;
+@end
+
+@implementation FakeAudioGuard
+- (instancetype)init {
+    if ((self = [super init])) _musicDevice = kAudioObjectUnknown;
+    return self;
+}
+- (BOOL)systemHasHeadphonesDevice { return _hasDevice; }
+- (BOOL)systemHasHeadphonesMusicOutput { return _hasMusic; }
+- (AudioObjectID)musicOutputDevice { return _musicDevice; }
+- (void)stop {}
+@end
+
+@interface FakeBTDevice : NSObject
+@property (nonatomic) BOOL isConnected;
+@property (nonatomic, copy) NSString *addressString;
+@property (nonatomic, copy) NSString *name;
+@end
+
+@implementation FakeBTDevice
+- (instancetype)init {
+    if ((self = [super init])) {
+        _addressString = @"aa-bb-cc-dd-ee-01";
+        _name = @"Test Headphones";
+    }
+    return self;
+}
+@end
+
+static void SetObjectIvar(id object, const char *name, id value) {
+    Ivar ivar = class_getInstanceVariable([object class], name);
+    if (!ivar) {
+        fprintf(stderr, "FATAL: %s ivar %s is missing\n", class_getName([object class]), name);
+        exit(2);
+    }
+    object_setIvar(object, ivar, value);
+}
+
+static id GetObjectIvar(id object, const char *name) {
+    Ivar ivar = class_getInstanceVariable([object class], name);
+    if (!ivar) {
+        fprintf(stderr, "FATAL: %s ivar %s is missing\n", class_getName([object class]), name);
+        exit(2);
+    }
+    return object_getIvar(object, ivar);
+}
+
+// Matches A2DPSource.m SourceState enum values
+enum {
+    TestSourceStateIdle = 0,
+    TestSourceStateReconnecting = 1,
+    TestSourceStateConnecting = 2,
+    TestSourceStateRacing = 3,
+};
+
+static A2DPSource *MakeFakeA2DPSource(FakeClassicSession **outSession, FakeAudioGuard **outGuard, NSUUID **outUUID,
+                                      NSMutableArray<NSNumber *> *statuses) {
+    FakeBTDevice *device = [FakeBTDevice new];
+    FakeClassicSession *session = [FakeClassicSession new];
+    FakeAudioGuard *guard = [FakeAudioGuard new];
+    NSUUID *uuid = [NSUUID UUID];
+    A2DPSource *source = [[A2DPSource alloc] initWithDevice:(IOBluetoothDevice *)device mode:SourceModePlay rate:48000 file:nil seconds:0 systemAudio:NO];
+    NSMutableArray *raceSessions = GetObjectIvar(source, "_raceSessions");
+    [raceSessions addObject:session];
+    SetObjectIvar(source, "_audioGuard", guard);
+    SetObjectIvar(source, "_address", @"aa:bb:cc:dd:ee:01");
+    SetObjectIvar(source, "_uuid", uuid);
+    source.terminationHandler = ^(int exitCode) {};
+    source.statusHandler = ^(LinkStatus status, double rate, int battery) {
+        [statuses addObject:@(status)];
+    };
+    if (outSession) *outSession = session;
+    if (outGuard) *outGuard = guard;
+    if (outUUID) *outUUID = uuid;
+    return source;
+}
+
+static void QuietStopSource(A2DPSource *source) {
+    *(BOOL *)IvarAddress(source, "_tornDown", "B") = YES;
+    [source stopWithReason:@"test cleanup" exitCode:0];
+}
+
+static void NoOpA2DPSourceStart(id self, SEL _cmd) {}
+
+static int TestPassiveWarmupStateMachine(void) {
+    int failures = 0;
+    printf("passive-warmup-state-machine\n");
+    BBExperiments *experiments = [BBExperiments shared];
+    BOOL originalInherit = experiments.inheritACLPriority;
+    @try {
+
+    // 1. Passive + inheritACLPriority ON + skipPassiveWarmup NO: 0 -> 2 sends no 40ms openChannel, enters system-first wait, resets timers
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+        A2DPSource *source = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        source.waitForLink = YES;
+        source.skipPassiveWarmup = NO;
+        session.linkState = 0;
+        [source startRoundPagingAfter:-1];
+        // Simulate standing by for 1 hour so a missing timer reset would immediately trip kLinkWaitTimeout (20 s)
+        uint64_t oneHourAgo = mach_absolute_time() - BBSecondsToTicks(3600);
+        *(uint64_t *)IvarAddress(source, "_roundStartTicks", "Q") = oneHourAgo;
+        [source signalTick];  // observes linkState == 0 -> clears _awaitingLinkDown without sending openChannel
+        [source signalTick];
+        BOOL awaitingDown = *(BOOL *)IvarAddress(source, "_awaitingLinkDown", "B");
+        EXPECT(!awaitingDown && session.openChannelCalls == 0 && session.connectDeviceCalls == 0 &&
+               statuses.lastObject.integerValue == LinkStatusStandby,
+               @"passive system-first standby: no openChannel after link down (awaitingDown=%d, opens=%lu)",
+               awaitingDown, (unsigned long)session.openChannelCalls);
+
+        // Wrong UUID and nil UUID must be ignored in passive system-first mode
+        session.linkState = 2;
+        [source handlePeerConnected:[NSUUID UUID]];
+        [source handlePeerConnected:nil];
+        NSInteger stateAfterNoise = *(NSInteger *)IvarAddress(source, "_state", "q");
+        EXPECT(stateAfterNoise == TestSourceStateConnecting && session.openChannelCalls == 0,
+               @"passive system-first ignores unrelated/nil peerConnected events (state=%ld)", (long)stateAfterNoise);
+
+        // Matching target UUID enters waitForSystemConnection and resets round/system timers
+        [source handlePeerConnected:uuid];
+        NSInteger stateAfterMatch = *(NSInteger *)IvarAddress(source, "_state", "q");
+        uint64_t roundStart = *(uint64_t *)IvarAddress(source, "_roundStartTicks", "Q");
+        uint64_t sysLink = *(uint64_t *)IvarAddress(source, "_systemLinkTicks", "Q");
+        uint64_t audioReady = *(uint64_t *)IvarAddress(source, "_systemAudioReadyTicks", "Q");
+        EXPECT(stateAfterMatch == TestSourceStateReconnecting && statuses.lastObject.integerValue == LinkStatusConnecting &&
+               session.openChannelCalls == 0 && session.connectDeviceCalls == 0 &&
+               SecondsSince(roundStart) < 1.0 && sysLink != 0 && SecondsSince(sysLink) < 1.0 && audioReady == 0,
+               @"passive peerConnected match enters system-first wait and resets timers (state=%ld, opens=%lu, roundAge=%.2fs)",
+               (long)stateAfterMatch, (unsigned long)session.openChannelCalls, SecondsSince(roundStart));
+        QuietStopSource(source);
+
+        // Polling fallback (0.5 s) + 0.3 s settle window before takeOverInPlace
+        NSMutableArray<NSNumber *> *pollStatuses = [NSMutableArray array];
+        A2DPSource *polled = MakeFakeA2DPSource(&session, &guard, &uuid, pollStatuses);
+        polled.waitForLink = YES;
+        session.linkState = 0;
+        [polled startRoundPagingAfter:-1];
+        [polled signalTick];  // linkState 0 -> awaitingLinkDown = NO
+        *(uint64_t *)IvarAddress(polled, "_linkPollTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(1.0);
+        session.linkState = 2;
+        [polled signalTick];
+        NSInteger polledState = *(NSInteger *)IvarAddress(polled, "_state", "q");
+        NSUInteger waitGen = *(NSUInteger *)IvarAddress(polled, "_systemWaitGeneration", "Q");
+        guard.hasDevice = YES;
+        guard.hasMusic = YES;
+        [polled waitForSystemConnection:waitGen];
+        uint64_t readyTicks = *(uint64_t *)IvarAddress(polled, "_systemAudioReadyTicks", "Q");
+        NSUInteger cancelsBeforeSettle = session.cancelConnectionCalls;
+        *(uint64_t *)IvarAddress(polled, "_systemAudioReadyTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(0.35);
+        [polled waitForSystemConnection:waitGen];
+        EXPECT(polledState == TestSourceStateReconnecting && readyTicks != 0 && cancelsBeforeSettle == 0 &&
+               session.cancelConnectionCalls == 1 && polled.takeover.method == SourceTakeoverInPlace && session.openChannelCalls == 0,
+               @"passive 0.5 s poll enters system-first wait, settles 0.3 s, then takes over in place (cancels %lu -> %lu)",
+               (unsigned long)cancelsBeforeSettle, (unsigned long)session.cancelConnectionCalls);
+        QuietStopSource(polled);
+    }
+
+    // 2. Passive + inheritACLPriority OFF or skipPassiveWarmup YES: keeps original 40ms passive grabbing
+    {
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+
+        experiments.inheritACLPriority = NO;
+        A2DPSource *offSource = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        offSource.waitForLink = YES;
+        session.linkState = 0;
+        [offSource startRoundPagingAfter:-1];
+        [offSource signalTick];
+        NSInteger offState = *(NSInteger *)IvarAddress(offSource, "_state", "q");
+        EXPECT(offState == TestSourceStateConnecting && session.openChannelCalls == 1 && session.lastOpenPSM == 25,
+               @"passive with inheritACLPriority OFF sends direct PSM 25 grab (state=%ld, opens=%lu, psm=%u)",
+               (long)offState, (unsigned long)session.openChannelCalls, session.lastOpenPSM);
+        QuietStopSource(offSource);
+
+        experiments.inheritACLPriority = YES;
+        A2DPSource *skipSource = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        skipSource.waitForLink = YES;
+        skipSource.skipPassiveWarmup = YES;
+        session.linkState = 0;
+        [skipSource startRoundPagingAfter:-1];
+        [skipSource signalTick];
+        NSInteger skipState = *(NSInteger *)IvarAddress(skipSource, "_state", "q");
+        EXPECT(skipState == TestSourceStateConnecting && session.openChannelCalls == 1 && session.lastOpenPSM == 25,
+               @"passive with skipPassiveWarmup YES sends direct PSM 25 grab (state=%ld, opens=%lu, psm=%u)",
+               (long)skipState, (unsigned long)session.openChannelCalls, session.lastOpenPSM);
+        QuietStopSource(skipSource);
+    }
+
+    // 3. Passive system-first 8 s timeout: no audio device -> no Force=1, fallback to direct race (ACLWarmupSkipped);
+    //    HFP-only device -> takeOverInPlace (ACLWarmupSkipped)
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+        A2DPSource *source = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        source.waitForLink = YES;
+        session.linkState = 0;
+        [source startRoundPagingAfter:-1];
+        [source signalTick];
+        session.linkState = 2;
+        [source handlePeerConnected:uuid];
+        NSUInteger waitGen = *(NSUInteger *)IvarAddress(source, "_systemWaitGeneration", "Q");
+        *(uint64_t *)IvarAddress(source, "_systemLinkTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(9.0);
+        guard.hasDevice = NO;
+        guard.hasMusic = NO;
+        [source waitForSystemConnection:waitGen];
+        NSInteger stateAfterTimeout = *(NSInteger *)IvarAddress(source, "_state", "q");
+        BOOL fellBack = *(BOOL *)IvarAddress(source, "_passiveFallbackToRace", "B");
+        [source signalTick];
+        EXPECT(session.cancelConnectionCalls == 0 && fellBack && stateAfterTimeout == TestSourceStateRacing &&
+               source.takeover.method == SourceTakeoverPassive && source.takeover.warmup == ACLWarmupSkipped &&
+               session.openChannelCalls == 1 && session.lastOpenPSM == 25,
+               @"passive 8 s timeout without audio device skips Force=1 and falls back to passive grab (cancels=%lu, warmup=%ld, opens=%lu)",
+               (unsigned long)session.cancelConnectionCalls, (long)source.takeover.warmup, (unsigned long)session.openChannelCalls);
+        QuietStopSource(source);
+
+        // HFP-only device present at 8 s timeout -> takeOverInPlace with ACLWarmupSkipped
+        A2DPSource *hfpSource = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        hfpSource.waitForLink = YES;
+        session.linkState = 0;
+        [hfpSource startRoundPagingAfter:-1];
+        [hfpSource signalTick];
+        session.linkState = 2;
+        [hfpSource handlePeerConnected:uuid];
+        NSUInteger hfpGen = *(NSUInteger *)IvarAddress(hfpSource, "_systemWaitGeneration", "Q");
+        *(uint64_t *)IvarAddress(hfpSource, "_systemLinkTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(9.0);
+        guard.hasDevice = YES;
+        guard.hasMusic = NO;
+        guard.musicDevice = kAudioObjectUnknown;
+        [hfpSource waitForSystemConnection:hfpGen];
+        EXPECT(session.cancelConnectionCalls == 1 && hfpSource.takeover.method == SourceTakeoverInPlace &&
+               hfpSource.takeover.warmup == ACLWarmupSkipped,
+               @"passive 8 s timeout with HFP-only device runs takeOverInPlace with ACLWarmupSkipped (cancels=%lu, warmup=%ld)",
+               (unsigned long)session.cancelConnectionCalls, (long)hfpSource.takeover.warmup);
+        QuietStopSource(hfpSource);
+    }
+
+    // 4. Passive system-first link drops back to 0 while waiting: cleanly returns to Standby without paging or stopping
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+        A2DPSource *source = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        source.waitForLink = YES;
+        session.linkState = 0;
+        [source startRoundPagingAfter:-1];
+        [source signalTick];
+        session.linkState = 2;
+        [source handlePeerConnected:uuid];
+        NSUInteger waitGen = *(NSUInteger *)IvarAddress(source, "_systemWaitGeneration", "Q");
+        *(uint64_t *)IvarAddress(source, "_systemAudioReadyTicks", "Q") = mach_absolute_time();
+        session.linkState = 0;
+        [source waitForSystemConnection:waitGen];
+        BOOL stopping = *(BOOL *)IvarAddress(source, "_stopping", "B");
+        NSInteger state = *(NSInteger *)IvarAddress(source, "_state", "q");
+        BOOL awaitingDown = *(BOOL *)IvarAddress(source, "_awaitingLinkDown", "B");
+        uint64_t sysLink = *(uint64_t *)IvarAddress(source, "_systemLinkTicks", "Q");
+        uint64_t audioReady = *(uint64_t *)IvarAddress(source, "_systemAudioReadyTicks", "Q");
+        EXPECT(!stopping && state == TestSourceStateConnecting && !awaitingDown && sysLink == 0 && audioReady == 0 &&
+               statuses.lastObject.integerValue == LinkStatusStandby && session.connectDeviceCalls == 0 &&
+               session.cancelConnectionCalls == 0 && session.openChannelCalls == 0,
+               @"passive wait link drop returns cleanly to Standby without paging (stopping=%d, state=%ld, status=%ld)",
+               stopping, (long)state, (long)statuses.lastObject.integerValue);
+        QuietStopSource(source);
+    }
+
+    // 5. Passive in-place Force=1 drops ACL: no paging, marks passiveWarmupDroppedLink=YES + ACLWarmupFailed,
+    //    and StreamController consumes skipPassiveWarmup once then clears it (also cleared on connectNow/relink/stop)
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+        A2DPSource *source = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        source.waitForLink = YES;
+        *(BOOL *)IvarAddress(source, "_wasConnected", "B") = YES;  // set by [A2DPSource start] when waitForLink == YES
+        __block BOOL terminated = NO;
+        __block int terminatedCode = -1;
+        source.terminationHandler = ^(int code) {
+            terminated = YES;
+            terminatedCode = code;
+        };
+        session.linkState = 0;
+        [source startRoundPagingAfter:-1];
+        [source signalTick];
+        *(NSInteger *)IvarAddress(source, "_state", "q") = TestSourceStateReconnecting;
+        *(NSUInteger *)IvarAddress(source, "_takeoverGeneration", "Q") = 1;
+        *(uint64_t *)IvarAddress(source, "_takeoverTicks", "Q") = mach_absolute_time();
+        *(SourceTakeover *)IvarAddress(source, "_takeover", "{?=") = (SourceTakeover){
+            .method = SourceTakeoverInPlace, .warmup = ACLWarmupSucceeded, .warmupMs = 155
+        };
+        session.linkState = 0;  // ACL dropped during Force=1
+        [source takeOverWhenSystemGone:1];
+        BOOL finished = SpinUntil(1.0, ^BOOL { return terminated; });
+        EXPECT(finished && terminatedCode == 2 && source.passiveWarmupDroppedLink &&
+               source.takeover.warmup == ACLWarmupFailed && session.connectDeviceCalls == 0 && session.cancelConnectionCalls == 0,
+               @"passive in-place link drop ends without paging and sets passiveWarmupDroppedLink=YES (code=%d, dropped=%d, warmup=%ld, pages=%lu)",
+               terminatedCode, source.passiveWarmupDroppedLink, (long)source.takeover.warmup, (unsigned long)session.connectDeviceCalls);
+
+        // StreamController one-shot consumption and resets (swizzle -[A2DPSource start] to avoid live bluetoothd/CoreAudio)
+        Method startMethod = class_getInstanceMethod(A2DPSource.class, @selector(start));
+        IMP originalStart = method_setImplementation(startMethod, (IMP)NoOpA2DPSourceStart);
+        @try {
+            FakeBTDevice *device = [FakeBTDevice new];
+            StreamController *controller = [[StreamController alloc] initWithDevice:(IOBluetoothDevice *)device virtualDevice:YES];
+            [controller start];
+            A2DPSource *first = GetObjectIvar(controller, "_session");
+            NSUInteger gen1 = *(NSUInteger *)IvarAddress(controller, "_generation", "Q");
+            *(BOOL *)IvarAddress(first, "_passiveWarmupDroppedLink", "B") = YES;
+            *(uint64_t *)IvarAddress(controller, "_launchTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(5.0);
+            [controller session:gen1 endedWithCode:2];
+            A2DPSource *second = GetObjectIvar(controller, "_session");
+            BOOL skipFlagAfterSecond = *(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B");
+            EXPECT(second && second.waitForLink && second.skipPassiveWarmup && !skipFlagAfterSecond,
+                   @"StreamController passes skipPassiveWarmup=YES once after passiveWarmupDroppedLink (wait=%d, skip=%d, nextFlag=%d)",
+                   second.waitForLink, second.skipPassiveWarmup, skipFlagAfterSecond);
+
+            NSUInteger gen2 = *(NSUInteger *)IvarAddress(controller, "_generation", "Q");
+            *(uint64_t *)IvarAddress(controller, "_launchTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(5.0);
+            [controller session:gen2 endedWithCode:5];
+            A2DPSource *third = GetObjectIvar(controller, "_session");
+            EXPECT(third && third.waitForLink && !third.skipPassiveWarmup,
+                   @"StreamController resets skipPassiveWarmup=NO on the following passive session (skip=%d)", third.skipPassiveWarmup);
+
+            // connectNow, relink, and stop all clear _skipPassiveWarmupNext
+            *(BOOL *)IvarAddress(third, "_tornDown", "B") = YES;
+            *(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B") = YES;
+            [controller connectNow];
+            BOOL clearedOnConnect = !*(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B");
+            *(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B") = YES;
+            NSUInteger gen3 = *(NSUInteger *)IvarAddress(controller, "_generation", "Q");
+            [controller session:gen3 endedWithCode:SourceExitRelink];
+            A2DPSource *relinked = GetObjectIvar(controller, "_session");
+            BOOL clearedOnRelink = !*(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B") && relinked.relinking && !relinked.skipPassiveWarmup;
+            *(BOOL *)IvarAddress(relinked, "_tornDown", "B") = YES;
+            *(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B") = YES;
+            [controller stopWithCompletion:nil];
+            BOOL clearedOnStop = !*(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B");
+            EXPECT(clearedOnConnect && clearedOnRelink && clearedOnStop,
+                   @"StreamController clears _skipPassiveWarmupNext on connectNow (%d), relink (%d), and stop (%d)",
+                   clearedOnConnect, clearedOnRelink, clearedOnStop);
+        } @finally {
+            method_setImplementation(startMethod, originalStart);
+        }
+    }
+
+    // 6. Active connectNow secondary gaps (#2a HFP-only, #2b linkState 1/2 without audio device) + zero regression when OFF
+    {
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+
+        experiments.inheritACLPriority = YES;
+        // #2a: linkState == 2, HFP-only (hasDevice YES, hasMusic NO) -> waits for system music output instead of skipping warmup
+        A2DPSource *gap2a = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        session.linkState = 2;
+        guard.hasDevice = YES;
+        guard.hasMusic = NO;
+        [gap2a startRoundPagingAfter:0];
+        NSInteger state2a = *(NSInteger *)IvarAddress(gap2a, "_state", "q");
+        uint64_t sysLink2a = *(uint64_t *)IvarAddress(gap2a, "_systemLinkTicks", "Q");
+        EXPECT(state2a == TestSourceStateReconnecting && session.cancelConnectionCalls == 0 && session.connectDeviceCalls == 0 &&
+               sysLink2a != 0 && session.openChannelCalls == 0,
+               @"active connectNow #2a (HFP-only) waits for native music output (state=%ld, cancels=%lu, pages=%lu)",
+               (long)state2a, (unsigned long)session.cancelConnectionCalls, (unsigned long)session.connectDeviceCalls);
+        QuietStopSource(gap2a);
+
+        // #2b (linkState == 2, no audio device): initially waits without paging, then pages once and resets round timer if link drops to 0
+        A2DPSource *gap2bLink2 = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        session.linkState = 2;
+        guard.hasDevice = NO;
+        guard.hasMusic = NO;
+        [gap2bLink2 startRoundPagingAfter:0];
+        NSInteger state2b2 = *(NSInteger *)IvarAddress(gap2bLink2, "_state", "q");
+        uint64_t sysLink2b2 = *(uint64_t *)IvarAddress(gap2bLink2, "_systemLinkTicks", "Q");
+        BOOL paged2b2Initial = *(BOOL *)IvarAddress(gap2bLink2, "_systemWaitPaged", "B");
+        EXPECT(state2b2 == TestSourceStateReconnecting && session.cancelConnectionCalls == 0 && session.connectDeviceCalls == 0 &&
+               !paged2b2Initial && sysLink2b2 != 0 && session.openChannelCalls == 0,
+               @"active connectNow #2b (linkState=2, no audio) enters system-first wait without paging (state=%ld, pages=%lu)",
+               (long)state2b2, (unsigned long)session.connectDeviceCalls);
+        NSUInteger gen2b2 = *(NSUInteger *)IvarAddress(gap2bLink2, "_systemWaitGeneration", "Q");
+        *(uint64_t *)IvarAddress(gap2bLink2, "_roundStartTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(5.0);
+        session.linkState = 0;
+        [gap2bLink2 waitForSystemConnection:gen2b2];
+        uint64_t resetRoundStart = *(uint64_t *)IvarAddress(gap2bLink2, "_roundStartTicks", "Q");
+        BOOL pagedAfterDrop = *(BOOL *)IvarAddress(gap2bLink2, "_systemWaitPaged", "B");
+        uint64_t sysLinkAfterDrop = *(uint64_t *)IvarAddress(gap2bLink2, "_systemLinkTicks", "Q");
+        [gap2bLink2 waitForSystemConnection:gen2b2];  // second tick at linkState 0 must not page again
+        EXPECT(session.connectDeviceCalls == 1 && pagedAfterDrop && sysLinkAfterDrop == 0 && SecondsSince(resetRoundStart) < 1.0,
+               @"active connectNow #2b pages once and resets _roundStartTicks when link drops to 0 (pages=%lu, paged=%d, roundAge=%.2fs)",
+               (unsigned long)session.connectDeviceCalls, pagedAfterDrop, SecondsSince(resetRoundStart));
+        QuietStopSource(gap2bLink2);
+
+        // #2b (linkState == 1, connecting): pages immediately so connectNow does not wait 20 s on a stalled link setup
+        A2DPSource *gap2bLink1 = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        session.linkState = 1;
+        guard.hasDevice = NO;
+        guard.hasMusic = NO;
+        [gap2bLink1 startRoundPagingAfter:0];
+        NSInteger state2b1 = *(NSInteger *)IvarAddress(gap2bLink1, "_state", "q");
+        uint64_t sysLink2b1 = *(uint64_t *)IvarAddress(gap2bLink1, "_systemLinkTicks", "Q");
+        BOOL paged2b1 = *(BOOL *)IvarAddress(gap2bLink1, "_systemWaitPaged", "B");
+        EXPECT(state2b1 == TestSourceStateReconnecting && session.cancelConnectionCalls == 0 && session.connectDeviceCalls == 1 &&
+               paged2b1 && sysLink2b1 == 0 && session.openChannelCalls == 0,
+               @"active connectNow #2b (linkState=1) pages immediately while waiting for system link up (state=%ld, pages=%lu, paged=%d)",
+               (long)state2b1, (unsigned long)session.connectDeviceCalls, paged2b1);
+        QuietStopSource(gap2bLink1);
+
+        // Relinking always pages regardless of linkState (1/2/3)
+        for (NSNumber *ls in @[@1, @2, @3]) {
+            A2DPSource *relinkSource = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+            relinkSource.relinking = YES;
+            session.linkState = ls.longLongValue;
+            guard.hasDevice = NO;
+            guard.hasMusic = NO;
+            [relinkSource startRoundPagingAfter:0];
+            NSInteger relinkState = *(NSInteger *)IvarAddress(relinkSource, "_state", "q");
+            BOOL relinkPaged = *(BOOL *)IvarAddress(relinkSource, "_systemWaitPaged", "B");
+            EXPECT(relinkState == TestSourceStateReconnecting && session.connectDeviceCalls == 1 && relinkPaged,
+                   @"relinking always pages at linkState=%lld (state=%ld, pages=%lu, paged=%d)",
+                   ls.longLongValue, (long)relinkState, (unsigned long)session.connectDeviceCalls, relinkPaged);
+            QuietStopSource(relinkSource);
+        }
+
+        // Zero regression when inheritACLPriority is OFF
+        experiments.inheritACLPriority = NO;
+        A2DPSource *offHfp = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        session.linkState = 2;
+        guard.hasDevice = YES;
+        guard.hasMusic = NO;
+        [offHfp startRoundPagingAfter:0];
+        EXPECT(offHfp.takeover.method == SourceTakeoverInPlace && session.cancelConnectionCalls == 1,
+               @"inheritACLPriority OFF keeps immediate takeOverInPlace for HFP-only link (method=%ld, cancels=%lu)",
+               (long)offHfp.takeover.method, (unsigned long)session.cancelConnectionCalls);
+        QuietStopSource(offHfp);
+
+        A2DPSource *offLink2 = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        session.linkState = 2;
+        guard.hasDevice = NO;
+        [offLink2 startRoundPagingAfter:0];
+        NSInteger offLink2State = *(NSInteger *)IvarAddress(offLink2, "_state", "q");
+        EXPECT(offLink2State == TestSourceStateConnecting && session.connectDeviceCalls == 1,
+               @"inheritACLPriority OFF keeps original race path for linkState=2 without audio (state=%ld, pages=%lu)",
+               (long)offLink2State, (unsigned long)session.connectDeviceCalls);
+        QuietStopSource(offLink2);
+    }
+
+    // 7. M2: Passive in-place takeover failure via restartRound sets passiveWarmupDroppedLink=YES and degrades next round once;
+    //    non-in-place passive restartRound and normal user Stop do not set it
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+        A2DPSource *inPlaceFail = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        inPlaceFail.waitForLink = YES;
+        *(BOOL *)IvarAddress(inPlaceFail, "_wasConnected", "B") = YES;
+        __block BOOL terminated = NO;
+        __block int terminatedCode = -1;
+        inPlaceFail.terminationHandler = ^(int code) {
+            terminated = YES;
+            terminatedCode = code;
+        };
+        session.linkState = 0;
+        [inPlaceFail startRoundPagingAfter:-1];
+        *(BOOL *)IvarAddress(inPlaceFail, "_inPlace", "B") = YES;
+        *(SourceTakeover *)IvarAddress(inPlaceFail, "_takeover", "{?=") = (SourceTakeover){
+            .method = SourceTakeoverInPlace, .warmup = ACLWarmupSucceeded, .warmupMs = 150
+        };
+        [inPlaceFail restartRound:@"grabbed a fake signaling channel, no response to DISCOVER within 1.5 s"];
+        BOOL finished = SpinUntil(1.0, ^BOOL { return terminated; });
+        EXPECT(finished && terminatedCode == 2 && inPlaceFail.passiveWarmupDroppedLink &&
+               inPlaceFail.takeover.warmup == ACLWarmupFailed && session.connectDeviceCalls == 0 && session.cancelConnectionCalls == 0,
+               @"passive in-place restartRound sets passiveWarmupDroppedLink=YES and ACLWarmupFailed (code=%d, dropped=%d, warmup=%ld)",
+               terminatedCode, inPlaceFail.passiveWarmupDroppedLink, (long)inPlaceFail.takeover.warmup);
+
+        // StreamController consumes passiveWarmupDroppedLink from the failed in-place session as one-shot skipPassiveWarmup
+        Method startMethod = class_getInstanceMethod(A2DPSource.class, @selector(start));
+        IMP originalStart = method_setImplementation(startMethod, (IMP)NoOpA2DPSourceStart);
+        @try {
+            FakeBTDevice *device = [FakeBTDevice new];
+            StreamController *controller = [[StreamController alloc] initWithDevice:(IOBluetoothDevice *)device virtualDevice:YES];
+            [controller start];
+            NSUInteger gen = *(NSUInteger *)IvarAddress(controller, "_generation", "Q");
+            SetObjectIvar(controller, "_session", inPlaceFail);
+            *(uint64_t *)IvarAddress(controller, "_launchTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(5.0);
+            [controller session:gen endedWithCode:2];
+            A2DPSource *next = GetObjectIvar(controller, "_session");
+            BOOL nextFlag = *(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B");
+            EXPECT(next && next.waitForLink && next.skipPassiveWarmup && !nextFlag,
+                   @"StreamController consumes one-shot skipPassiveWarmup after passive in-place restartRound (skip=%d, nextFlag=%d)",
+                   next.skipPassiveWarmup, nextFlag);
+            *(BOOL *)IvarAddress(next, "_tornDown", "B") = YES;
+            [controller stopWithCompletion:nil];
+        } @finally {
+            method_setImplementation(startMethod, originalStart);
+        }
+
+        // Non-in-place passive restartRound leaves passiveWarmupDroppedLink=NO
+        A2DPSource *nonInPlace = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        nonInPlace.waitForLink = YES;
+        *(BOOL *)IvarAddress(nonInPlace, "_tornDown", "B") = YES;
+        [nonInPlace startRoundPagingAfter:-1];
+        [nonInPlace restartRound:@"not grabbed within 6 s after the link came up"];
+        EXPECT(!nonInPlace.passiveWarmupDroppedLink,
+               @"passive non-in-place restartRound leaves passiveWarmupDroppedLink=NO (dropped=%d)",
+               nonInPlace.passiveWarmupDroppedLink);
+
+        // Normal user Stop after _inPlace=YES leaves passiveWarmupDroppedLink=NO
+        A2DPSource *userStop = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        userStop.waitForLink = YES;
+        *(BOOL *)IvarAddress(userStop, "_tornDown", "B") = YES;
+        [userStop startRoundPagingAfter:-1];
+        *(BOOL *)IvarAddress(userStop, "_inPlace", "B") = YES;
+        [userStop stopWithReason:@"disabled" exitCode:0];
+        EXPECT(!userStop.passiveWarmupDroppedLink,
+               @"normal Stop on passive in-place session leaves passiveWarmupDroppedLink=NO (dropped=%d)",
+               userStop.passiveWarmupDroppedLink);
+    }
+
+    // 8. m1: passiveSystemFirstTick throttles to 0.5 s even when initial linkState query fails (< 0)
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+        A2DPSource *source = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        source.waitForLink = YES;
+        session.linkState = -1;
+        [source startRoundPagingAfter:-1];
+        [source signalTick];
+        NSUInteger callsAfterFirst = session.linkStateCalls;
+        [source signalTick];
+        NSUInteger callsWithinWindow = session.linkStateCalls;
+        *(uint64_t *)IvarAddress(source, "_linkPollTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(0.6);
+        [source signalTick];
+        NSUInteger callsAfterWindow = session.linkStateCalls;
+        EXPECT(callsAfterFirst == 1 && callsWithinWindow == 1 && callsAfterWindow == 2,
+               @"passiveSystemFirstTick throttles linkState=-1 polls to 0.5 s (%lu -> %lu -> %lu)",
+               (unsigned long)callsAfterFirst, (unsigned long)callsWithinWindow, (unsigned long)callsAfterWindow);
+        QuietStopSource(source);
+    }
+
+    // 9. m2 & m3: XPC error (-1) and non-2 transient states in takeOverWhenSystemGone and waitForSystemConnection
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+
+        // m2: takeOverWhenSystemGone with linkState == -1 within 0.8 s keeps polling and does not set passiveWarmupDroppedLink
+        A2DPSource *xpcErr = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        xpcErr.waitForLink = YES;
+        [xpcErr startRoundPagingAfter:-1];
+        *(NSInteger *)IvarAddress(xpcErr, "_state", "q") = TestSourceStateReconnecting;
+        *(NSUInteger *)IvarAddress(xpcErr, "_takeoverGeneration", "Q") = 1;
+        *(uint64_t *)IvarAddress(xpcErr, "_takeoverTicks", "Q") = mach_absolute_time();
+        session.linkState = -1;
+        guard.hasDevice = YES;
+        [xpcErr takeOverWhenSystemGone:1];
+        BOOL stoppingMid = *(BOOL *)IvarAddress(xpcErr, "_stopping", "B");
+        NSInteger stateMid = *(NSInteger *)IvarAddress(xpcErr, "_state", "q");
+        EXPECT(!stoppingMid && stateMid == TestSourceStateReconnecting && !xpcErr.passiveWarmupDroppedLink,
+               @"takeOverWhenSystemGone keeps polling on linkState=-1 within window (stopping=%d, state=%ld, dropped=%d)",
+               stoppingMid, (long)stateMid, xpcErr.passiveWarmupDroppedLink);
+        // Past 0.8 s timeout with linkState == -1: proceeds with takeover attempt without falsely setting passiveWarmupDroppedLink
+        *(BOOL *)IvarAddress(xpcErr, "_awaitingLinkDown", "B") = NO;
+        *(uint64_t *)IvarAddress(xpcErr, "_takeoverTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(1.0);
+        [xpcErr takeOverWhenSystemGone:1];
+        BOOL inPlaceAfterTimeout = *(BOOL *)IvarAddress(xpcErr, "_inPlace", "B");
+        NSInteger stateAfterTimeout = *(NSInteger *)IvarAddress(xpcErr, "_state", "q");
+        EXPECT(inPlaceAfterTimeout && stateAfterTimeout == TestSourceStateRacing && !xpcErr.passiveWarmupDroppedLink,
+               @"takeOverWhenSystemGone timeout on linkState=-1 continues takeover without setting passiveWarmupDroppedLink (inPlace=%d, state=%ld, dropped=%d)",
+               inPlaceAfterTimeout, (long)stateAfterTimeout, xpcErr.passiveWarmupDroppedLink);
+        QuietStopSource(xpcErr);
+
+        // m2: passive transient state 3 waits within window, ends with passiveWarmupDroppedLink=YES after window
+        A2DPSource *transient = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        transient.waitForLink = YES;
+        *(BOOL *)IvarAddress(transient, "_tornDown", "B") = YES;
+        [transient startRoundPagingAfter:-1];
+        *(NSInteger *)IvarAddress(transient, "_state", "q") = TestSourceStateReconnecting;
+        *(NSUInteger *)IvarAddress(transient, "_takeoverGeneration", "Q") = 1;
+        *(uint64_t *)IvarAddress(transient, "_takeoverTicks", "Q") = mach_absolute_time();
+        session.linkState = 3;
+        [transient takeOverWhenSystemGone:1];
+        BOOL stoppingTransient = *(BOOL *)IvarAddress(transient, "_stopping", "B");
+        *(uint64_t *)IvarAddress(transient, "_takeoverTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(1.0);
+        [transient takeOverWhenSystemGone:1];
+        BOOL stoppingExpired = *(BOOL *)IvarAddress(transient, "_stopping", "B");
+        EXPECT(!stoppingTransient && stoppingExpired && transient.passiveWarmupDroppedLink,
+               @"passive takeOverWhenSystemGone waits on transient state 3 then ends after window (midStop=%d, endStop=%d, dropped=%d)",
+               stoppingTransient, stoppingExpired, transient.passiveWarmupDroppedLink);
+
+        // m3: passive waitForSystemConnection skips judgement on linkState=-1 and blocks takeOverInPlace on non-2 state
+        A2DPSource *waitGuard = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        waitGuard.waitForLink = YES;
+        session.linkState = 0;
+        [waitGuard startRoundPagingAfter:-1];
+        [waitGuard signalTick];
+        session.linkState = 2;
+        [waitGuard handlePeerConnected:uuid];
+        NSUInteger waitGen = *(NSUInteger *)IvarAddress(waitGuard, "_systemWaitGeneration", "Q");
+        uint64_t oldReady = mach_absolute_time() - BBSecondsToTicks(0.5);
+        *(uint64_t *)IvarAddress(waitGuard, "_systemAudioReadyTicks", "Q") = oldReady;
+        guard.hasDevice = YES;
+        guard.hasMusic = YES;
+        session.linkState = -1;
+        [waitGuard waitForSystemConnection:waitGen];
+        uint64_t readyAfterErr = *(uint64_t *)IvarAddress(waitGuard, "_systemAudioReadyTicks", "Q");
+        NSInteger stateAfterErr = *(NSInteger *)IvarAddress(waitGuard, "_state", "q");
+        session.linkState = 1;
+        [waitGuard waitForSystemConnection:waitGen];
+        uint64_t readyAfterTransient = *(uint64_t *)IvarAddress(waitGuard, "_systemAudioReadyTicks", "Q");
+        EXPECT(readyAfterErr == oldReady && stateAfterErr == TestSourceStateReconnecting &&
+               session.cancelConnectionCalls == 0 && readyAfterTransient == 0,
+               @"passive waitForSystemConnection preserves state on linkState=-1 and skips takeOverInPlace on non-2 (cancels=%lu, ready=%llu)",
+               (unsigned long)session.cancelConnectionCalls, readyAfterTransient);
+        QuietStopSource(waitGuard);
+    }
+
+    // 10. m4: peerConnectedHandler 0.3 s grace period when bluetoothd linkState is still 0, and immediate Standby once confirmed
+    {
+        experiments.inheritACLPriority = YES;
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+
+        // Case A: linkState stays 0 -> stays Reconnecting within < 0.3 s, drops to Standby at >= 0.3 s
+        A2DPSource *grace = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        grace.waitForLink = YES;
+        session.linkState = 0;
+        [grace startRoundPagingAfter:-1];
+        [grace signalTick];
+        [grace handlePeerConnected:uuid];  // linkState is still 0
+        NSInteger stateInGrace = *(NSInteger *)IvarAddress(grace, "_state", "q");
+        BOOL confirmedInGrace = *(BOOL *)IvarAddress(grace, "_passiveLinkConfirmed", "B");
+        NSUInteger waitGen = *(NSUInteger *)IvarAddress(grace, "_systemWaitGeneration", "Q");
+        *(uint64_t *)IvarAddress(grace, "_systemLinkTicks", "Q") = mach_absolute_time() - BBSecondsToTicks(0.35);
+        [grace waitForSystemConnection:waitGen];
+        NSInteger stateAfterGrace = *(NSInteger *)IvarAddress(grace, "_state", "q");
+        EXPECT(stateInGrace == TestSourceStateReconnecting && !confirmedInGrace &&
+               stateAfterGrace == TestSourceStateConnecting && statuses.lastObject.integerValue == LinkStatusStandby,
+               @"peerConnected grace holds Reconnecting <0.3 s on linkState=0 and returns to Standby >=0.3 s (in=%ld, after=%ld)",
+               (long)stateInGrace, (long)stateAfterGrace);
+        QuietStopSource(grace);
+
+        // Case B: linkState transitions 0 -> 2 (confirmed) -> 0 immediately returns to Standby even within < 0.3 s
+        A2DPSource *confirmed = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        confirmed.waitForLink = YES;
+        session.linkState = 0;
+        [confirmed startRoundPagingAfter:-1];
+        [confirmed signalTick];
+        [confirmed handlePeerConnected:uuid];  // still 0, within grace
+        NSUInteger confGen = *(NSUInteger *)IvarAddress(confirmed, "_systemWaitGeneration", "Q");
+        session.linkState = 2;
+        [confirmed waitForSystemConnection:confGen];
+        BOOL sawLink2 = *(BOOL *)IvarAddress(confirmed, "_passiveLinkConfirmed", "B");
+        session.linkState = 0;
+        [confirmed waitForSystemConnection:confGen];
+        NSInteger stateAfterConfirmedDrop = *(NSInteger *)IvarAddress(confirmed, "_state", "q");
+        EXPECT(sawLink2 && stateAfterConfirmedDrop == TestSourceStateConnecting &&
+               statuses.lastObject.integerValue == LinkStatusStandby,
+               @"after confirming linkState=2, dropping to 0 returns immediately to Standby (confirmed=%d, state=%ld)",
+               sawLink2, (long)stateAfterConfirmedDrop);
+        QuietStopSource(confirmed);
+    }
+
+    // 11. m5: Standby OFF->ON toggle blocks stale in-flight openChannel responses; initial linkState=2 standby stays awaitingLinkDown
+    {
+        FakeClassicSession *session = nil;
+        FakeAudioGuard *guard = nil;
+        NSUUID *uuid = nil;
+        NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
+
+        experiments.inheritACLPriority = NO;
+        A2DPSource *toggled = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        toggled.waitForLink = YES;
+        session.linkState = 0;
+        [toggled startRoundPagingAfter:-1];
+        [toggled signalTick];  // sends openChannel in legacy OFF mode
+        ChannelOpenHandler staleHandler = session.lastOpenHandler;
+        EXPECT(session.openChannelCalls == 1 && staleHandler != nil,
+               @"legacy passive standby queued an openChannel request before OFF->ON toggle (opens=%lu)",
+               (unsigned long)session.openChannelCalls);
+
+        // Dynamically toggle inheritACLPriority OFF -> ON on the same standby instance
+        experiments.inheritACLPriority = YES;
+        // 1) Stale refusal (454) must NOT trigger linkReady / Racing
+        if (staleHandler) staleHandler(454, 0, 0, -1);
+        NSInteger stateAfterStaleRefusal = *(NSInteger *)IvarAddress(toggled, "_state", "q");
+        // 2) Stale success (0) must close fd and channel without entering Racing / SignalReady
+        int pipeFDs[2] = {-1, -1};
+        BOOL pipeOK = pipe(pipeFDs) == 0;
+        if (staleHandler && pipeOK) staleHandler(0, 0x0042, 672, pipeFDs[0]);
+        NSInteger stateAfterStaleSuccess = *(NSInteger *)IvarAddress(toggled, "_state", "q");
+        BOOL fdClosed = pipeOK && fcntl(pipeFDs[0], F_GETFD) == -1 && errno == EBADF;
+        if (pipeOK) close(pipeFDs[1]);
+        EXPECT(stateAfterStaleRefusal == TestSourceStateConnecting && stateAfterStaleSuccess == TestSourceStateConnecting &&
+               session.closeChannelCalls == 1 && fdClosed,
+               @"standby OFF->ON toggle ignores stale openChannel refusal/success and closes stale channel (refState=%ld, okState=%ld, closes=%lu, fdClosed=%d)",
+               (long)stateAfterStaleRefusal, (long)stateAfterStaleSuccess, (unsigned long)session.closeChannelCalls, fdClosed);
+        QuietStopSource(toggled);
+
+        // Initial linkState == 2 in passive standby must stay awaitingLinkDown=YES and never take over
+        A2DPSource *alreadyUp = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
+        alreadyUp.waitForLink = YES;
+        session.linkState = 2;
+        guard.hasDevice = YES;
+        guard.hasMusic = YES;
+        [alreadyUp startRoundPagingAfter:-1];
+        [alreadyUp signalTick];
+        BOOL awaitingDown = *(BOOL *)IvarAddress(alreadyUp, "_awaitingLinkDown", "B");
+        NSInteger upState = *(NSInteger *)IvarAddress(alreadyUp, "_state", "q");
+        EXPECT(awaitingDown && upState == TestSourceStateConnecting && statuses.lastObject.integerValue == LinkStatusStandby &&
+               session.cancelConnectionCalls == 0 && session.openChannelCalls == 0,
+               @"initial linkState=2 passive standby stays awaitingLinkDown without taking over (awaitingDown=%d, state=%ld, cancels=%lu)",
+               awaitingDown, (long)upState, (unsigned long)session.cancelConnectionCalls);
+        QuietStopSource(alreadyUp);
+    }
+
+    } @finally {
+        experiments.inheritACLPriority = originalInherit;
+    }
+    return failures;
+}
+
 #undef EXPECT
 
 // STREAMER_TEST_ONLY=<substring> runs only the scenarios whose name contains it
@@ -2581,7 +3398,8 @@ int main(void) {
         if (!getenv("STREAMER_TEST_ONLY")) {
             failures += TestChunkEstimator() + TestOverflowTrim() + TestUpsampledChunks() + TestWallClockAbr() + TestLdacDeadband() +
                         TestLdacSlowRecovery() + TestShortPacketMTU() + TestMediaThreadLifecycle() + TestPutS24BitExact() + TestPartialWrite() +
-                        TestSbcMTUSwitch() + TestExperimentSwitches() + TestMusicOutputChoice() + TestNativeWarmup();
+                        TestSbcMTUSwitch() + TestExperimentSwitches() + TestMusicOutputChoice() + TestNativeWarmup() +
+                        TestPassiveWarmupStateMachine();
         }
 
         NSArray *healthy = @[@[@0, @(kHealthyKbps)]];

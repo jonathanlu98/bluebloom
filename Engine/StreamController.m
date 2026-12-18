@@ -16,6 +16,7 @@
     BOOL _releaseNextLink;      // The last session's headphones left (powered off) with the link still up
     uint64_t _launchTicks;
     BOOL _relinkNext;           // The last session dropped the link to rebuild it
+    BOOL _skipPassiveWarmupNext; // The last passive in-place takeover lost the link: grab directly on the next passive reconnect once
     SourceTakeover _lastTakeover;
 }
 
@@ -44,7 +45,9 @@
     if ([key isEqualToString:BBExperimentShortPacketsKey]) {
         [_session shortPacketsChanged];
     } else if ([key isEqualToString:BBExperimentInheritACLPriorityKey]) {
-        // Nothing to redo while the session still waits for the link: the takeover reads the switch when it starts
+        // While waiting for the link (LinkStatusStandby), relinkWithReason: is a no-op: the passive session reads
+        // inheritACLPriority live and picks up the new setting when the headphones reconnect
+        _skipPassiveWarmupNext = NO;
         BOOL on = [BBExperiments shared].inheritACLPriority;
         [_session relinkWithReason:[NSString stringWithFormat:@"inherit-acl-priority turned %@, reconnecting the headphones on a new link", on ? @"on" : @"off"]];
     }
@@ -76,6 +79,7 @@
 
 - (void)connectNow {
     _connectRequested = YES;
+    _skipPassiveWarmupNext = NO;
     if (!_running) {
         [self start];
         return;
@@ -99,6 +103,8 @@
     _releaseNextLink = NO;
     session.relinking = requested && _relinkNext;
     _relinkNext = NO;
+    session.skipPassiveWarmup = !requested && _skipPassiveWarmupNext;
+    _skipPassiveWarmupNext = NO;
     _launchTicks = mach_absolute_time();
     if (_optionsProvider) session.options = _optionsProvider();
     session.desiredSampleRate = _desiredSampleRate;
@@ -158,6 +164,7 @@
     if (exitCode == SourceExitRelink) {
         _connectRequested = YES;
         _relinkNext = YES;
+        _skipPassiveWarmupNext = NO;
         [self launch];
         return;
     }
@@ -180,6 +187,7 @@
     else if (_sessionStatus == LinkStatusWaitingHeadset) _outcome = LinkStatusWaitingHeadset;
     else _outcome = LinkStatusFailed;
     _releaseNextLink = ended.headphonesLeft;
+    _skipPassiveWarmupNext = ended.passiveWarmupDroppedLink;
     BBLog(@"Session ended (code %d), waiting for the headphones to connect by themselves", exitCode);
     // A waiting session that ended without streaming within 2 s: wait as long before the next, so nothing can cycle quickly
     if (ended.waitForLink && !streamed && BBTicksToSeconds(mach_absolute_time() - _launchTicks) < 2) {
@@ -267,6 +275,7 @@
 
 - (void)stopWithCompletion:(dispatch_block_t)completion {
     _connectRequested = NO;
+    _skipPassiveWarmupNext = NO;
     if (!_running) {
         // Stopping in progress (the session has not ended yet): call back once it ends; if already stopped, call back right away
         if (_session && completion) [_stopCompletions addObject:[completion copy]];
