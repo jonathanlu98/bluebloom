@@ -372,6 +372,9 @@ int lv5e_enc_init(int32_t channel, int32_t resolution, int32_t khz, int32_t ms,
                   int32_t bitrate, lv5e_enc_context_t *ctx);
 void lv5e_enc_get_samples_per_frame(int32_t *s_fps, lv5e_enc_context_t *ctx);
 int lv5e_enc_set_bitrate(int32_t bitrate, lv5e_enc_context_t *ctx);
+/* Bytes per channel of one frame at a bitrate (bit/s); shared with lhdcv5_enc_frame_bytes (Blue Bloom) */
+int32_t lv5e_enc_lossy_channel_bytes(int32_t channel, int32_t khz, int32_t ms,
+                                     int32_t bitrate);
 void lv5e_enc_get_encoded_frame_size(int32_t *encoded_frame_size, lv5e_enc_context_t *ctx);
 void lv5e_enc_encode(int32_t *input_buffer_top, uint8_t *output_buffer_top,
                      int32_t *output_frame_size, lv5e_enc_context_t *ctx);

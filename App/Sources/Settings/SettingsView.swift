@@ -162,8 +162,11 @@ struct CodecsPane: View {
                         }
                     } label: {
                         Text("\(codec.displayName) quality")
-                        if presets.contains(where: \.isAdaptive) {
-                            if settings.preset(for: codec)?.isHighestFixed(in: presets) == true {
+                        if let adaptive = presets.first(where: \.isAdaptive) {
+                            // Only when Adaptive can reach this rate: a highest fixed tier above the adaptive ceiling (LHDC V5
+                            // 1000 kbps) is not one it uses
+                            if let current = settings.preset(for: codec), current.isHighestFixed(in: presets),
+                               adaptive.kbps >= current.kbps, adaptive.kbps44 >= current.kbps44 {
                                 Text("A fixed rate has no room to step down: on a busy Bluetooth link, for example while Wi-Fi is active, the sound can drop out. Adaptive uses this rate whenever the link allows.")
                             } else {
                                 Text("Adaptive lowers the bitrate when the link gets congested, then climbs back.")
@@ -359,7 +362,7 @@ struct DeviceSettingsSection: View {
 
     var body: some View {
         let record = model.devices.record(device.address)
-        let supported = model.settings.codecPriority.filter(Set(record.codecs.compactMap(\.codec)).contains)
+        let supported = model.availableCodecs(for: record)
         Section {
             Picker(selection: Binding(get: { record.mode }, set: { model.setMode($0, for: device.address) })) {
                 Text("Automatic").tag(DeviceMode.automatic)
@@ -368,7 +371,7 @@ struct DeviceSettingsSection: View {
             } label: {
                 Text("Connection")
             }
-            Picker(selection: Binding(get: { record.preferredCodec }, set: { model.setPreferredCodec($0, for: device.address) })) {
+            Picker(selection: Binding(get: { record.availablePreferredCodec }, set: { model.setPreferredCodec($0, for: device.address) })) {
                 Text("Automatic (best available)").tag(CodecID?.none)
                 ForEach(supported, id: \.self) { codec in
                     Text(verbatim: CodecInfo.of(codec).name).tag(CodecID?.some(codec))
@@ -377,14 +380,16 @@ struct DeviceSettingsSection: View {
                 Text("Preferred codec")
             }
             .disabled(supported.isEmpty)
-            // Records are re-identified against the current registry when read (RemoteCodec): implemented codecs show a badge, the rest show the codec ID (e.g. D7/AD)
-            let unsupported = record.codecs.filter { $0.codec == nil }.map(\.name)
+            // Records are re-identified against the current registry when read (RemoteCodec): codecs we can stream to these headphones
+            // show a badge; the rest (not implemented, shown by codec ID such as D7/AD, or declared without a sample rate we can
+            // stream) show their name
+            let unsupported = record.codecs.filter { remote in remote.codec.map { supported.contains($0) } != true }.map(\.name)
             LabeledContent {
                 if record.codecs.isEmpty {
                     Text("Detected on first connection").foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 4) {
-                        ForEach(record.codecs.compactMap(\.codec), id: \.self) { codec in
+                        ForEach(supported, id: \.self) { codec in
                             CodecBadge(codec: codec, compact: true)
                         }
                         ForEach(unsupported, id: \.self) { name in

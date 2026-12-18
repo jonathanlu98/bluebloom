@@ -3447,7 +3447,7 @@ int main(void) {
             { CodecIDLDAC, 2, 396 },  // from 990 (or 660): 3 packets is the HQ/SQ safety step, 6 the critical one, every 20 ms
             { CodecIDSBC, 2, 255 },   // BitrateAdapter: two tiers at 6 packets, then one more after 0.5 s
             { CodecIDAAC, 2, 192 },
-            { CodecIDLHDCV5, 2, 320 },  // BitrateAdapter over 900/500/400/320/256: two tiers at 6 packets, then one more
+            { CodecIDLHDCV5, 2, 320 },  // BitrateAdapter over 900/850…525/500/400/320/256 from 500: two tiers at 6 packets, then one more
         };
         for (size_t i = 0; i < sizeof blockedCases / sizeof blockedCases[0]; i++) {
             NSString *name = [NSString stringWithFormat:@"%@-48k-2400-blocked", blockedCases[i].codec];

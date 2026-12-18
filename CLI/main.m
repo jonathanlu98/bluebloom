@@ -15,6 +15,8 @@
 #import "A2DPProtocol.h"
 #import "PCMSource.h"
 #import "TestSources.h"
+#import "Coexistence.h"
+#include "lhdcv5_a2dp.h"
 #include <mach/mach_time.h>
 
 #pragma mark - Self-test: encode -> decode round trip, verifying the PCM packing format and the encoder
@@ -414,10 +416,351 @@ static int CheckRemoteCodecCache(void) {
     return failures;
 }
 
+// One element, several codecs (a SEID shared by codecs that use the same codec information element): remoteCodecsForElement:
+// lists every implemented codec whose matchesElement: takes the element, in rank order, and remoteCodecForElement: is its
+// first; an element none takes gives one unimplemented entry. A cached record comes back as the codec it was saved as while
+// that codec still takes the element, otherwise as the first match
+static int CheckRemoteCodecMatching(void) {
+    int failures = 0, checked = 0;
+    NSMutableArray<NSData *> *elements = [NSMutableArray array];
+    for (A2DPCodec *codec in [A2DPCodec allCodecs]) [elements addObject:codec.fullCapabilityElement];
+    static const uint8_t unknown[] = { 0x00, 0xFF, 0x75, 0x00, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00 };
+    [elements addObject:[NSData dataWithBytes:unknown length:sizeof(unknown)]];
+    [elements addObject:[NSData dataWithBytes:unknown length:1]];
+    for (NSData *element in elements) {
+        NSMutableArray<CodecID> *expected = [NSMutableArray array];
+        if (element.length >= 2) {
+            for (A2DPCodec *codec in [A2DPCodec allCodecs]) {
+                if ([codec matchesElement:element]) [expected addObject:codec.identifier];
+            }
+        }
+        NSArray<RemoteCodec *> *matches = [A2DPCodec remoteCodecsForElement:element];
+        NSMutableArray<CodecID> *got = [NSMutableArray array];
+        for (RemoteCodec *match in matches) {
+            if (match.codec) [got addObject:match.codec];
+        }
+        RemoteCodec *single = [A2DPCodec remoteCodecForElement:element];
+        BOOL ok = expected.count ? [got isEqualToArray:expected] && matches.count == expected.count
+                                 : matches.count == 1 && matches[0].codec == nil && matches[0].sampleRates.count == 0;
+        ok = ok && single && (single.codec == matches[0].codec || [single.codec isEqualToString:matches[0].codec]) && [single.name isEqualToString:matches[0].name];
+        for (RemoteCodec *match in matches) {
+            A2DPCodec *codec = match.codec ? [A2DPCodec codecWithID:match.codec] : nil;
+            if (codec && (![match.name isEqualToString:codec.displayName] || ![match.sampleRates isEqualToArray:[codec sampleRatesInCapability:element]])) ok = NO;
+            // Saved as this codec (or as one that no longer takes the element): comes back as it, or as the first match
+            for (NSString *saved in @[match.codec ?: @"", @"no-such-codec"]) {
+                RemoteCodec *record = [[RemoteCodec alloc] initWithCodec:saved.length ? saved : nil name:@"Stale record" sampleRates:@[] element:element];
+                NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:@[record] requiringSecureCoding:YES error:nil];
+                RemoteCodec *loaded = [NSKeyedUnarchiver unarchivedArrayOfObjectsOfClass:RemoteCodec.class fromData:archive error:nil].firstObject;
+                CodecID want = [saved isEqualToString:@"no-such-codec"] || element.length < 2 ? matches[0].codec : match.codec;
+                if (element.length < 2) {
+                    // Too short to re-identify: kept as saved
+                    if (!loaded || ![loaded.name isEqualToString:@"Stale record"]) ok = NO;
+                } else if (!loaded || !(loaded.codec == want || [loaded.codec isEqualToString:want])) {
+                    ok = NO;
+                }
+            }
+        }
+        if (!ok) {
+            printf("SEID matching failed for element %s: expected [%s], got [%s]\n", BBHex(element.bytes, element.length).UTF8String,
+                   [expected componentsJoinedByString:@","].UTF8String, [got componentsJoinedByString:@","].UTF8String);
+            failures++;
+        }
+        checked++;
+    }
+    // A codec that recognizes the element but takes none of its sample rates is still listed, with no rates (LHDC V5 without
+    // version 1: Android rejects such headphones, so we cannot stream to them)
+    A2DPCodec *lhdc = [A2DPCodec codecWithID:CodecIDLHDCV5];
+    if (lhdc) {
+        NSMutableData *noVersion = [lhdc.fullCapabilityElement mutableCopy];
+        ((uint8_t *)noVersion.mutableBytes)[2 + kLhdcV5InfoVersionIndex] &= (uint8_t)~kLhdcV5Version1;
+        NSArray<RemoteCodec *> *matches = [A2DPCodec remoteCodecsForElement:noVersion];
+        if (matches.count != 1 || ![matches[0].codec isEqualToString:CodecIDLHDCV5] || matches[0].sampleRates.count != 0) {
+            printf("SEID matching failed: LHDC V5 without version 1 should be listed with no sample rates\n");
+            failures++;
+        }
+        checked++;
+    }
+    // A whole device record round trip: every entry of every element, in order, comes back as the same codec, name and rates
+    NSMutableArray<RemoteCodec *> *all = [NSMutableArray array];
+    for (NSData *element in elements) [all addObjectsFromArray:[A2DPCodec remoteCodecsForElement:element]];
+    NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:all requiringSecureCoding:YES error:nil];
+    NSArray<RemoteCodec *> *restored = [NSKeyedUnarchiver unarchivedArrayOfObjectsOfClass:RemoteCodec.class fromData:archive error:nil];
+    BOOL same = restored.count == all.count;
+    for (NSUInteger i = 0; same && i < all.count; i++) {
+        same = (restored[i].codec == all[i].codec || [restored[i].codec isEqualToString:all[i].codec]) && [restored[i].name isEqualToString:all[i].name] &&
+               [restored[i].sampleRates isEqualToArray:all[i].sampleRates] && [restored[i].element isEqualToData:all[i].element];
+    }
+    if (!same) {
+        printf("SEID matching failed: a record of %lu codecs did not come back the same (%lu restored)\n", (unsigned long)all.count, (unsigned long)restored.count);
+        failures++;
+    }
+    checked++;
+    // A record without an element (older format) keeps what was saved
+    RemoteCodec *bare = [[RemoteCodec alloc] initWithCodec:CodecIDSBC name:@"SBC" sampleRates:@[@44100, @48000] element:[NSData data]];
+    archive = [NSKeyedArchiver archivedDataWithRootObject:@[bare] requiringSecureCoding:YES error:nil];
+    RemoteCodec *bareBack = [NSKeyedUnarchiver unarchivedArrayOfObjectsOfClass:RemoteCodec.class fromData:archive error:nil].firstObject;
+    if (![bareBack.codec isEqualToString:CodecIDSBC] || ![bareBack.name isEqualToString:@"SBC"] || ![bareBack.sampleRates isEqualToArray:(@[@44100, @48000])]) {
+        printf("SEID matching failed: a record without an element did not keep its codec, name and rates\n");
+        failures++;
+    }
+    checked++;
+    if (!failures) printf("SEID codec matching: all %d checks passed\n", checked);
+    return failures;
+}
+
+// LHDC V5 bitrates between the indexes, the adaptive range, the exact MTU boundary, wall-clock adaptive bitrate on queue
+// depth normalized to 10 ms of audio (with a short confirmation), the 4 s raise interval, and switching in place
+static int CheckLHDCV5(void) {
+    A2DPCodec *codec = [A2DPCodec codecWithID:CodecIDLHDCV5];
+    if (!codec) {
+        printf("LHDC V5 checks: skipped (not compiled in)\n");
+        return 0;
+    }
+    __block int failures = 0;
+    void (^expect)(BOOL, NSString *) = ^(BOOL ok, NSString *what) {
+        if (!ok) {
+            printf("LHDC V5 check failed: %s\n", what.UTF8String);
+            failures++;
+        }
+    };
+    static int device = 0;
+    CodecOptions *(^optionsFor)(NSInteger, double) = ^CodecOptions *(NSInteger preset, double maxKbps) {
+        CodecOptions *options = [CodecOptions new];
+        options.presets = @{ CodecIDLHDCV5: @(preset) };
+        if (maxKbps > 0) options.maxKbps = @{ CodecIDLHDCV5: @(maxKbps) };
+        // A fresh BitrateAdapter key per encoder, so no saved results from another check apply
+        options.deviceAddress = [NSString stringWithFormat:@"00-00-00-00-00-%02X", ++device & 0xFF];
+        return options;
+    };
+    NSData *full = codec.fullCapabilityElement;
+    // The same element with the headphones' maximum at 900 kbps (P7[5:4] = 11)
+    NSMutableData *max900 = [full mutableCopy];
+    ((uint8_t *)max900.mutableBytes)[2 + kLhdcV5InfoFormatIndex] |= kLhdcV5MaxRate900;
+
+    // Tiers: the standard indexes keep their identifiers; the ones in between use their kbps
+    NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
+    for (CodecPreset *preset in codec.presets) [ids addObject:@(preset.identifier)];
+    expect([ids isEqualToArray:@[@9, @8, @7, @850, @825, @800, @750, @700, @600, @550, @525, @6, @4]],
+           [NSString stringWithFormat:@"tier identifiers %@", [ids componentsJoinedByString:@","]]);
+
+    // Every fixed tier at every rate: the configuration's bitrate, the encoder's, the frames on air, packets within the MTU
+    const uint16_t mtu = 895;
+    int streams = 0;
+    for (CodecPreset *preset in codec.presets) {
+        if (preset.adaptive) continue;
+        for (NSNumber *rateValue in @[@44100, @48000, @96000]) @autoreleasepool {
+            double rate = rateValue.doubleValue;
+            CodecOptions *options = optionsFor(preset.identifier, 0);
+            CodecConfiguration *configuration = [codec configurationForCapability:full sampleRate:rate options:options];
+            NSString *error = nil;
+            id<A2DPEncoder> encoder = configuration ? [codec encoderForConfiguration:configuration outMTU:mtu options:options error:&error] : nil;
+            double nominal = [preset kbpsAtSampleRate:rate];
+            NSString *label = [NSString stringWithFormat:@"%.0f kbps tier at %g kHz", nominal, rate / 1000];
+            if (!encoder) {
+                expect(NO, [NSString stringWithFormat:@"%@: %@", label, error ?: @"no configuration"]);
+                continue;
+            }
+            expect(configuration.nominalKbps == nominal && encoder.bitrateKbps == nominal,
+                   [NSString stringWithFormat:@"%@: configuration %.0f, encoder %.0f kbps", label, configuration.nominalKbps, encoder.bitrateKbps]);
+            NSMutableData *pcm = [NSMutableData dataWithLength:encoder.framesPerCall * kPCMBytesPerSample];
+            ToneSource *tone = [[ToneSource alloc] initWithRate:rate seconds:1];
+            size_t frames = 0, bytes = 0, maxPacket = 0, packets = 0;
+            BOOL ok = YES;
+            while (frames < rate && ok) {
+                [tone read:pcm.mutableBytes frames:encoder.framesPerCall];
+                frames += encoder.framesPerCall;
+                NSArray<NSData *> *output = [encoder encode:pcm.bytes error:&error];
+                ok = output != nil;
+                for (NSData *packet in output) {
+                    packets++;
+                    bytes += packet.length - kRTPHeaderBytes - kLhdcV5PayloadHeaderSize;
+                    maxPacket = MAX(maxPacket, packet.length);
+                }
+            }
+            double onAir = bytes * 8.0 / (frames / rate) / 1000;
+            expect(ok && packets > 0 && maxPacket <= mtu && onAir >= nominal * 0.97 && onAir <= nominal * 1.06,
+                   [NSString stringWithFormat:@"%@: %zu packets, max %zu B, frames on air %.1f kbps%@", label, packets, maxPacket, onAir,
+                                              ok ? @"" : [@", " stringByAppendingString:error ?: @"?"]]);
+            streams++;
+        }
+    }
+
+    // Adaptive range: 900 kbps below 96 kHz, the headphones' maximum (1000) from 96 kHz, 900 when they declare 900; the
+    // runtime limit lowers it; the floor is 256 (240 at 44.1 kHz)
+    struct { NSData *element; double rate; double limit; int cap; int floor; } ranges[] = {
+        { full, 44100, 0, 900, 240 }, { full, 48000, 0, 900, 256 }, { full, 96000, 0, 1000, 256 },
+        { max900, 96000, 0, 900, 256 }, { full, 48000, 600, 600, 256 }, { full, 48000, 100, 256, 256 },
+        { full, 48000, 650, 600, 256 }, { full, 44100, 500, 480, 240 },
+    };
+    for (size_t i = 0; i < sizeof ranges / sizeof ranges[0]; i++) {
+        CodecConfiguration *configuration = [codec configurationForCapability:ranges[i].element sampleRate:ranges[i].rate
+                                                                      options:optionsFor(9, ranges[i].limit)];
+        NSString *range = [NSString stringWithFormat:@"adaptive bitrate %d–%d kbps", ranges[i].floor, ranges[i].cap];
+        expect(configuration && configuration.nominalKbps == ranges[i].cap && [configuration.summary containsString:range],
+               [NSString stringWithFormat:@"adaptive range at %g kHz (limit %.0f): %@", ranges[i].rate / 1000, ranges[i].limit,
+                                          configuration.summary ?: @"no configuration"]);
+    }
+    // A fixed tier under a low runtime limit takes the ladder bitrate at or below it, also below the adaptive floor, and the
+    // encoder uses exactly what the configuration says (650 → 600 kbps, 200 → 192 kbps)
+    struct { NSInteger preset; double limit; int kbps; } limited[] = { { 7, 650, 600 }, { 7, 200, 192 }, { 850, 300, 256 }, { 4, 100, 64 } };
+    for (size_t i = 0; i < sizeof limited / sizeof limited[0]; i++) {
+        CodecOptions *options = optionsFor(limited[i].preset, limited[i].limit);
+        CodecConfiguration *configuration = [codec configurationForCapability:full sampleRate:48000 options:options];
+        NSString *error = nil;
+        id<A2DPEncoder> encoder = configuration ? [codec encoderForConfiguration:configuration outMTU:895 options:options error:&error] : nil;
+        expect(configuration.nominalKbps == limited[i].kbps && encoder.bitrateKbps == limited[i].kbps,
+               [NSString stringWithFormat:@"fixed tier %ld under a %.0f kbps limit: configuration %.0f, encoder %.0f kbps (want %d)%@", (long)limited[i].preset,
+                                          limited[i].limit, configuration.nominalKbps, encoder.bitrateKbps, limited[i].kbps, error ? [@", " stringByAppendingString:error] : @""]);
+    }
+    // The 1000 kbps tier is clamped to headphones that declare 900
+    CodecConfiguration *clamped = [codec configurationForCapability:max900 sampleRate:48000 options:optionsFor(8, 0)];
+    expect(clamped.nominalKbps == 900, [NSString stringWithFormat:@"1000 kbps tier on 900 kbps headphones: %.0f", clamped.nominalKbps]);
+
+    // Exact MTU boundary: 900 kbps at 48 kHz is a 564-byte frame, so it needs 12 + 2 + 564 = 578 bytes; one byte less gives
+    // the next tier down that fits (850 kbps, 532 bytes)
+    size_t frame900 = lhdcv5_a2dp_frame_bytes_for_kbps(48000, 900);
+    uint16_t exact = (uint16_t)(kRTPHeaderBytes + kLhdcV5PayloadHeaderSize + frame900);
+    for (int below = 0; below <= 1; below++) {
+        CodecOptions *options = optionsFor(7, 0);
+        CodecConfiguration *configuration = [codec configurationForCapability:full sampleRate:48000 options:options];
+        NSString *error = nil;
+        id<A2DPEncoder> encoder = [codec encoderForConfiguration:configuration outMTU:(uint16_t)(exact - below) options:options error:&error];
+        double want = below ? 850 : 900;
+        size_t maxPacket = 0;
+        NSMutableData *pcm = [NSMutableData dataWithLength:encoder.framesPerCall * kPCMBytesPerSample];
+        for (int n = 0; n < 200 && encoder; n++) {
+            for (NSData *packet in [encoder encode:pcm.bytes error:&error]) maxPacket = MAX(maxPacket, packet.length);
+        }
+        expect(encoder && encoder.bitrateKbps == want && maxPacket > 0 && maxPacket <= (size_t)(exact - below),
+               [NSString stringWithFormat:@"900 kbps at MTU %d: %.0f kbps (want %.0f), largest packet %zu B%@", exact - below, encoder.bitrateKbps,
+                                          want, maxPacket, error ? [@", " stringByAppendingString:error] : @""]);
+    }
+
+    // Adaptive bitrate on the wall clock, 2 ms ticks as the streamer drives it. depth counts packets; a backlog counts in
+    // 10 ms units of audio and must last 125 ms (60 ms from 6 units) before the adapter sees it
+    const double dt = 0.002;
+    BOOL slow = A2DPSlowRecoveryCached();
+    double raise = slow ? 8 : 4;
+    id<A2DPEncoder> (^adaptive)(uint16_t) = ^id<A2DPEncoder>(uint16_t outMTU) {
+        CodecOptions *options = optionsFor(9, 0);
+        CodecConfiguration *configuration = [codec configurationForCapability:full sampleRate:48000 options:options];
+        NSString *error = nil;
+        id<A2DPEncoder> encoder = [codec encoderForConfiguration:configuration outMTU:outMTU options:options error:&error];
+        if (!encoder) expect(NO, [NSString stringWithFormat:@"adaptive encoder at MTU %u: %@", outMTU, error]);
+        return encoder;
+    };
+    // Ticks for seconds at depth; returns the seconds until the bitrate first changed (-1: never)
+    double (^tick)(id<A2DPEncoder>, NSUInteger, double) = ^double(id<A2DPEncoder> encoder, NSUInteger depth, double seconds) {
+        double start = encoder.bitrateKbps;
+        for (double t = dt; t <= seconds + dt / 2; t += dt) {
+            [encoder tickAdaptiveBitrate:dt queueDepth:depth];
+            if (encoder.bitrateKbps != start) return t;
+        }
+        return -1;
+    };
+    // 10 ms packets (two 5 ms frames at 500 kbps in an 895-byte MTU)
+    id<A2DPEncoder> encoder = adaptive(mtu);
+    if (encoder) {
+        expect(encoder.bitrateKbps == 500, [NSString stringWithFormat:@"adaptive starts at 500 kbps (%.0f)", encoder.bitrateKbps]);
+        tick(encoder, 0, 0.6);  // past the adapter's first 0.5 s, in which it takes no step down
+        double burst = tick(encoder, 4, 0.1);
+        expect(burst < 0 && encoder.bitrateKbps == 500, [NSString stringWithFormat:@"a 100 ms burst of 4 packets does not step down (%.0f kbps)", encoder.bitrateKbps]);
+        tick(encoder, 0, 0.1);
+        double sustained = tick(encoder, 4, 0.3);
+        expect(sustained >= 0.124 && sustained <= 0.13 && encoder.bitrateKbps == 400,
+               [NSString stringWithFormat:@"4 packets for 125 ms step down one tier, 500 → 400 kbps (after %.0f ms, %.0f kbps)", sustained * 1000, encoder.bitrateKbps]);
+        double up = tick(encoder, 0, raise + 1);
+        expect(up >= raise - dt && up <= raise + 0.01 && encoder.bitrateKbps == 500,
+               [NSString stringWithFormat:@"no backlog for %.0f s raises one tier, 400 → 500 kbps (after %.2f s, %.0f kbps)", raise, up, encoder.bitrateKbps]);
+        up = tick(encoder, 0, raise + 1);
+        expect(up >= raise - dt && up <= raise + 0.01 && encoder.bitrateKbps == 525,
+               [NSString stringWithFormat:@"and the next raise is the 525 kbps tier, not 900 (after %.2f s, %.0f kbps)", up, encoder.bitrateKbps]);
+        double deep = tick(encoder, 6, 0.3);
+        expect(deep >= 0.059 && deep <= 0.065 && encoder.bitrateKbps == 400,
+               [NSString stringWithFormat:@"6 packets for 60 ms step down two tiers, 525 → 400 kbps (after %.0f ms, %.0f kbps)", deep * 1000, encoder.bitrateKbps]);
+    }
+    // In place, on a fresh encoder (the failed raises above are saved under that encoder's key and would rightly hold a new
+    // adapter below them): fixed 700, then adaptive capped by a runtime limit, then adaptive without it (continuing from
+    // where it is), then fixed 1000
+    encoder = adaptive(mtu);
+    if (encoder) {
+        NSString *error = nil;
+        CodecConfiguration *fixed700 = [codec configurationForCapability:full sampleRate:48000 options:optionsFor(700, 0)];
+        expect([encoder applyConfiguration:fixed700] && encoder.bitrateKbps == 700,
+               [NSString stringWithFormat:@"adaptive → fixed 700 kbps in place (%.0f kbps)", encoder.bitrateKbps]);
+        CodecConfiguration *capped = [codec configurationForCapability:full sampleRate:48000 options:optionsFor(9, 600)];
+        expect([encoder applyConfiguration:capped] && encoder.bitrateKbps == 600,
+               [NSString stringWithFormat:@"fixed → adaptive with a 600 kbps limit in place, continuing at the limit (%.0f kbps)", encoder.bitrateKbps]);
+        CodecConfiguration *uncapped = [codec configurationForCapability:full sampleRate:48000 options:optionsFor(9, 0)];
+        expect([encoder applyConfiguration:uncapped] && encoder.bitrateKbps == 600,
+               [NSString stringWithFormat:@"limit lifted in place, staying at 600 kbps until the link allows more (%.0f kbps)", encoder.bitrateKbps]);
+        double climb = tick(encoder, 0, raise + 1);
+        expect(climb > 0 && encoder.bitrateKbps == 700, [NSString stringWithFormat:@"then climbs to 700 kbps (%.0f kbps)", encoder.bitrateKbps]);
+        CodecConfiguration *fixed1000 = [codec configurationForCapability:full sampleRate:48000 options:optionsFor(8, 0)];
+        expect([encoder applyConfiguration:fixed1000] && encoder.bitrateKbps == 1000,
+               [NSString stringWithFormat:@"→ fixed 1000 kbps in place (%.0f kbps)", encoder.bitrateKbps]);
+        NSMutableData *pcm = [NSMutableData dataWithLength:encoder.framesPerCall * kPCMBytesPerSample];
+        size_t maxPacket = 0;
+        BOOL ok = YES;
+        for (int n = 0; n < 40 && ok; n++) {
+            NSArray<NSData *> *output = [encoder encode:pcm.bytes error:&error];
+            ok = output != nil;
+            for (NSData *packet in output) maxPacket = MAX(maxPacket, packet.length);
+        }
+        expect(ok && maxPacket <= mtu, [NSString stringWithFormat:@"and keeps encoding within the MTU (largest %zu B%@)", maxPacket,
+                                                                   ok ? @"" : [@", " stringByAppendingString:error ?: @"?"]]);
+        CodecConfiguration *other = [codec configurationForCapability:full sampleRate:96000 options:optionsFor(9, 0)];
+        expect(![encoder applyConfiguration:other], @"another sample rate is not applied in place");
+    }
+    // No raise while anything is queued: a shallow backlog that lasts past the raise interval (10 ms packets at depth 2),
+    // and a burst shorter than its confirmation just before the calm period ends, both restart the calm period
+    encoder = adaptive(mtu);
+    if (encoder) {
+        double shallow = tick(encoder, 2, raise + 1);
+        expect(shallow < 0 && encoder.bitrateKbps == 500,
+               [NSString stringWithFormat:@"depth 2 (10 ms packets) for %.0f s neither raises nor steps down (%.0f kbps)", raise + 1, encoder.bitrateKbps]);
+        double calm = tick(encoder, 0, raise - 0.2);
+        double burst = tick(encoder, 4, 0.1);
+        double after = tick(encoder, 0, 0.5);
+        expect(calm < 0 && burst < 0 && after < 0 && encoder.bitrateKbps == 500,
+               [NSString stringWithFormat:@"a 100 ms burst %.1f s into the calm period does not let the raise through (%.0f kbps)", raise - 0.2, encoder.bitrateKbps]);
+        double up = tick(encoder, 0, raise);
+        expect(up >= raise - 0.5 - 0.01 && up <= raise - 0.5 + 0.01 && encoder.bitrateKbps == 525,
+               [NSString stringWithFormat:@"the raise comes %.0f s after the burst instead (%.2f s after the last check, %.0f kbps)", raise, up + 0.5, encoder.bitrateKbps]);
+    }
+    // 5 ms packets (one 314-byte frame at 500 kbps when the packet holds 600 bytes): 5 packets are 25 ms, 2 units, no step
+    // down however long, and no raise either (nor at depth 1, which rounds down to 0 units); 6 packets are 3 units
+    encoder = adaptive(kRTPHeaderBytes + kLhdcV5PayloadHeaderSize + 600);
+    if (encoder) {
+        NSString *error = nil;
+        NSMutableData *pcm = [NSMutableData dataWithLength:encoder.framesPerCall * kPCMBytesPerSample];
+        size_t packetFrames = 0;
+        for (int n = 0; n < 8; n++) {
+            for (NSData *packet in [encoder encode:pcm.bytes error:&error]) {
+                const uint8_t *bytes = packet.bytes;
+                packetFrames = (bytes[kRTPHeaderBytes] >> kLhdcV5HeaderFrameShift) * encoder.framesPerCall;
+            }
+        }
+        expect(packetFrames == 240, [NSString stringWithFormat:@"one frame per packet at a 614-byte MTU (%zu samples)", packetFrames]);
+        tick(encoder, 0, 0.6);
+        double one = tick(encoder, 1, raise + 1);
+        expect(one < 0 && encoder.bitrateKbps == 500,
+               [NSString stringWithFormat:@"1 packet of 5 ms for %.0f s neither raises nor steps down (%.0f kbps)", raise + 1, encoder.bitrateKbps]);
+        double five = tick(encoder, 5, raise + 1);
+        expect(five < 0 && encoder.bitrateKbps == 500,
+               [NSString stringWithFormat:@"5 packets of 5 ms for %.0f s neither raise nor step down (%.0f kbps)", raise + 1, encoder.bitrateKbps]);
+        double six = tick(encoder, 6, 0.3);
+        expect(six >= 0.124 && six <= 0.13 && encoder.bitrateKbps == 400,
+               [NSString stringWithFormat:@"6 packets of 5 ms for 125 ms step down one tier (after %.0f ms, %.0f kbps)", six * 1000, encoder.bitrateKbps]);
+    }
+    if (!failures) printf("LHDC V5 checks: all passed (%d fixed-tier streams; raise interval %.0f s%s)\n", streams, raise, slow ? ", slow recovery" : "");
+    return failures;
+}
+
 static int RunCodecTest(NSArray<NSString *> *arguments) {
     uint16_t mtu = (uint16_t)([OptionValue(arguments, @"--mtu") intValue] ?: 895);
     CodecOptions *options = OptionsFromArguments(arguments);
-    int failures = CheckRateRules() + CheckRemoteCodecCache();
+    int failures = CheckRateRules() + CheckRemoteCodecCache() + CheckRemoteCodecMatching() + CheckLHDCV5();
     printf("Media channel MTU %u; compiled-in codecs: ", mtu);
     for (A2DPCodec *codec in [A2DPCodec allCodecs]) printf("%s ", codec.displayName.UTF8String);
     printf("\n");

@@ -129,6 +129,11 @@ extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
 + (NSString *)describeElement:(NSData *)element;
 // Display name of a codec information element: implemented codecs use their own name, others the codec ID (hex; vendor codecs e.g. D7/AD)
 + (NSString *)nameForElement:(NSData *)element;
+// One entry per implemented codec that recognizes the element (matchesElement:), in rank order: a Sink endpoint (SEID) may be
+// shared by several codecs that use the same codec information element. An element no implemented codec recognizes gives
+// one unimplemented entry (codec nil, named by its codec ID)
++ (NSArray<RemoteCodec *> *)remoteCodecsForElement:(NSData *)element;
+// The first of remoteCodecsForElement: (kept for callers that need a single entry, e.g. codec plugins)
 + (RemoteCodec *)remoteCodecForElement:(NSData *)element;
 
 // Declared by subclasses (the UI, settings and CLI look only at these)
