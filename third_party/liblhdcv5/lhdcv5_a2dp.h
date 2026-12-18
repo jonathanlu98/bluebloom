@@ -105,6 +105,10 @@ int lhdcv5_a2dp_kbps(int sample_rate, int index);
 // 5.44 ms (src/lhdcv5_process.c L1086-1093, src/lhdcv5_header.c L124-130). A packet holds at least one whole frame, so an
 // index is only usable when this fits in max_payload − 2.
 size_t lhdcv5_a2dp_frame_bytes(int sample_rate, int index);
+// Bytes of one LHDC frame at any bitrate from 64 to 1000 kbps (the same formula; lhdcv5_enc_frame_bytes in the library),
+// for the bitrates between the indexes; 0 for an unsupported sample rate or bitrate. Equal to lhdcv5_a2dp_frame_bytes for
+// an index's own bitrate.
+size_t lhdcv5_a2dp_frame_bytes_for_kbps(int sample_rate, int kbps);
 // Highest and lowest index the headphones take, from P7 of their capability or our configuration
 // (lhdcv5.cc L1262-1306: the max maps to 8, 7, 6 or 5, the min to 0, 1, 3 or 5).
 int lhdcv5_a2dp_max_index(uint8_t p7);
@@ -137,8 +141,14 @@ int lhdcv5_a2dp_encode(lhdcv5_a2dp *codec, const uint8_t *pcm24, uint8_t *out, s
 // boundary where its packet queue is empty (src/lhdcv5_api.c L426-446), so a packet never mixes frame sizes.
 // Returns 0, or <0 if the index does not fit in max_payload or the library refuses it (reason written to error).
 int lhdcv5_a2dp_set_index(lhdcv5_a2dp *codec, int index, char *error, size_t error_size);
-// Target bitrate (kbps) of the current index; changes at once, the frames by the next packet at the latest.
+// Change the bitrate to any kbps while streaming (lhdcv5_enc_set_bitrate_kbps), for bitrates between the indexes. It must
+// lie within the headphones' limits (the bitrates of min_index and max_index; not clamped) and its frame must fit in
+// max_payload − 2. A bitrate that is an index's own goes through lhdcv5_a2dp_set_index, so the library sees exactly the
+// calls it sees for that index. Same switching rule as lhdcv5_a2dp_set_index. Returns 0, or <0 with the reason in error.
+int lhdcv5_a2dp_set_bitrate_kbps(lhdcv5_a2dp *codec, int kbps, char *error, size_t error_size);
+// Target bitrate (kbps) last set, by index or kbps; changes at once, the frames by the next packet at the latest.
 int lhdcv5_a2dp_bitrate_kbps(const lhdcv5_a2dp *codec);
+// Index of the current bitrate, or -1 when it is a bitrate between the indexes (set by lhdcv5_a2dp_set_bitrate_kbps).
 int lhdcv5_a2dp_index(const lhdcv5_a2dp *codec);
 void lhdcv5_a2dp_close(lhdcv5_a2dp *codec);
 

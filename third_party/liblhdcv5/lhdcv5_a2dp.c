@@ -19,7 +19,8 @@ struct lhdcv5_a2dp {
     lhdcv5_enc_t *enc;
     int sample_rate;
     int bits;
-    int index;
+    int index;             // -1 while kbps is between the indexes
+    int kbps;              // current target bitrate
     int max_index;
     int min_index;
     size_t max_payload;
@@ -43,13 +44,23 @@ int lhdcv5_a2dp_kbps(int sample_rate, int index) {
 }
 
 size_t lhdcv5_a2dp_frame_bytes(int sample_rate, int index) {
-    int kbps = lhdcv5_a2dp_kbps(sample_rate, index);
-    if (!kbps) return 0;
-    // src/lhdcv5_process.c L1086-1093 with channel = 2 and ms = 50 (5.0 ms in tenths); the library passes kbps × 1000
-    // (src/lhdcv5_api.c L274-276)
-    int32_t bps = kbps * 1000;
-    int32_t per_channel = sample_rate == 44100 ? bps * 50 / (735 * 100 * 2) : bps * 50 / (8 * 1000 * 10 * 2);
-    return kLhdcV5FrameHeaderSize + 2 * (size_t)per_channel;
+    return lhdcv5_a2dp_frame_bytes_for_kbps(sample_rate, lhdcv5_a2dp_kbps(sample_rate, index));
+}
+
+// src/lhdcv5_process.c lv5e_enc_lossy_channel_bytes with channel = 2 and ms = 50 (5.0 ms in tenths); the library passes
+// kbps × 1000 (src/lhdcv5_api.c lhdcv5_enc_frame_bytes)
+size_t lhdcv5_a2dp_frame_bytes_for_kbps(int sample_rate, int kbps) {
+    uint32_t bytes = 0;
+    if (kbps <= 0 || lhdcv5_enc_frame_bytes((uint32_t)sample_rate, (uint32_t)kbps, &bytes) != LHDC_FRET_SUCCESS) return 0;
+    return bytes;
+}
+
+// The index whose own bitrate is kbps at this sample rate, or -1
+static int index_for_kbps(int sample_rate, int kbps) {
+    for (int index = 0; index < kLhdcV5IndexCount; index++) {
+        if (lhdcv5_a2dp_kbps(sample_rate, index) == kbps) return index;
+    }
+    return -1;
 }
 
 int lhdcv5_a2dp_max_index(uint8_t p7) {
@@ -110,6 +121,7 @@ lhdcv5_a2dp *lhdcv5_a2dp_open(int sample_rate, int bits_per_sample, int index, i
     size_t mtu = max_payload - kLhdcV5PayloadHeaderSize;
     codec->mtu = (uint32_t)(mtu > LHDC_MTU_MAX ? LHDC_MTU_MAX : mtu);
     codec->index = clamp_index(codec, index);
+    codec->kbps = lhdcv5_a2dp_kbps(sample_rate, codec->index);
     if (lhdcv5_a2dp_frame_bytes(sample_rate, codec->index) > codec->mtu) {
         set_error(error, error_size, "a %d kbps frame (%zu bytes) does not fit in %u bytes per packet",
                   lhdcv5_a2dp_kbps(sample_rate, codec->index), lhdcv5_a2dp_frame_bytes(sample_rate, codec->index), codec->mtu);
@@ -227,11 +239,41 @@ int lhdcv5_a2dp_set_index(lhdcv5_a2dp *codec, int index, char *error, size_t err
         return -1;
     }
     codec->index = index;
+    codec->kbps = lhdcv5_a2dp_kbps(codec->sample_rate, index);
+    return 0;
+}
+
+int lhdcv5_a2dp_set_bitrate_kbps(lhdcv5_a2dp *codec, int kbps, char *error, size_t error_size) {
+    if (!codec || !codec->enc) {
+        set_error(error, error_size, "invalid argument");
+        return -1;
+    }
+    int low = lhdcv5_a2dp_kbps(codec->sample_rate, codec->min_index);
+    int high = lhdcv5_a2dp_kbps(codec->sample_rate, codec->max_index);
+    if (kbps < low || kbps > high) {
+        set_error(error, error_size, "%d kbps is outside the headphones' range %d-%d kbps", kbps, low, high);
+        return -1;
+    }
+    int index = index_for_kbps(codec->sample_rate, kbps);
+    if (index >= 0) return lhdcv5_a2dp_set_index(codec, index, error, error_size);
+    if (kbps == codec->kbps) return 0;
+    size_t bytes = lhdcv5_a2dp_frame_bytes_for_kbps(codec->sample_rate, kbps);
+    if (!bytes || bytes > codec->mtu) {
+        set_error(error, error_size, "a %d kbps frame (%zu bytes) does not fit in %u bytes per packet", kbps, bytes, codec->mtu);
+        return -1;
+    }
+    int32_t ret = lhdcv5_enc_set_bitrate_kbps(codec->enc, (uint32_t)kbps);
+    if (ret != LHDC_FRET_SUCCESS) {
+        set_error(error, error_size, "lhdcv5_enc_set_bitrate_kbps(%d) failed (%d)", kbps, (int)ret);
+        return -1;
+    }
+    codec->index = -1;
+    codec->kbps = kbps;
     return 0;
 }
 
 int lhdcv5_a2dp_bitrate_kbps(const lhdcv5_a2dp *codec) {
-    return codec ? lhdcv5_a2dp_kbps(codec->sample_rate, codec->index) : 0;
+    return codec ? codec->kbps : 0;
 }
 
 int lhdcv5_a2dp_index(const lhdcv5_a2dp *codec) {

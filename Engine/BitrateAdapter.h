@@ -2,10 +2,10 @@
 // LDAC uses libldac's own ABR). Before each encode the encoder feeds in the queue depth once (packets, MediaStreamer queueDepth, normally 0;
 // the streamer reports 0 for at least the first second after the stream opens or resumes from pause, with live capture until the start backlog drained, at most 3 s:
 // MediaStreamerDepthWarmup) and the audio duration of that encode, and changes encoding parameters when the tier changes.
-// A backlog of ≥3 packets (about 50 ms) drops one tier, ≥6 packets drops two, then waits 0.5 seconds before looking again; 8 seconds in a row without backlog raises one tier
+// A backlog of ≥3 packets (about 50 ms) drops one tier, ≥6 packets drops two, then waits 0.5 seconds before looking again; 8 seconds in a row without backlog (raiseInterval when set) raises one tier
 // (15 seconds under slow recovery — A2DPSlowRecoveryCached: 2.4 GHz Wi-Fi, a Bluetooth LE pointer, or the slow-abr experiment).
 // Each raise is on trial until it has held for 30 seconds (60 under slow recovery), also while a raise further up is tried. Dropping below the tier during the trial locks that tier out, starting at 30 seconds
-// (120 under slow recovery), doubling on each failure in a row, up to 300 seconds (600). A raise of 1.5x or more over the tier below (LHDC V5 480 → 900 kbps) keeps
+// (120 under slow recovery), doubling on each failure in a row, up to 300 seconds (600). A raise of 1.5x or more over the tier below (a big-step ladder, e.g. LHDC V5's former 480 → 900 kbps; it now has tiers in between) keeps
 // doubling up to 30 minutes once it has failed 3 times in a row. Each tier keeps its own lockout and backoff; holding a tier for the trial clears them for that tier and the ones below.
 // Backoff state is kept across instances by key (reused when the stream reopens after idle suspend or after reconfiguring, not when it was saved more than 10 minutes ago),
 // and the lockout time has the wall-clock gap deducted. restartProbing (and forgetSavedResults for saved state) clears it all when the radio conditions improve or the user
@@ -23,6 +23,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) double kbps;
 // Highest allowed tier (media channel MTU, the limit recorded for these headphones); if the current tier is higher, drop to it immediately
 @property (nonatomic) int topTier;
+// Seconds without backlog before trying one tier higher. 0 (the default) keeps 8 s, 15 s under slow recovery; otherwise this
+// value, doubled under slow recovery. For ladders with small steps between tiers (LHDC V5 sets 4), where each raise risks less
+@property (nonatomic) double raiseInterval;
 // Store the backoff state under the key now (also done on dealloc): for a replacement created while this instance is still alive
 - (void)saveGuard;
 // Feed one queue depth; returns YES if the tier changed

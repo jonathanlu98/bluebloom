@@ -1,5 +1,7 @@
 /*
  * Public encoder API: parameter handling, PCM deinterleaving, frame queueing.
+ * Modified by Blue Bloom (see ../VERSION): an exact frame size check against the MTU, direct bitrate selection in kbps
+ * (lhdcv5_enc_set_bitrate_kbps) and a frame size query (lhdcv5_enc_frame_bytes).
  * Copyright (C) 2025, The Android Open Source Project
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -118,7 +120,10 @@ static int32_t cal_frame_size_and_frames_in_packet(lv5e_parameters_t *handle) {
   handle->max_frame_per_packet = handle->frame_per_packet;
   max_mtu_limit = handle->host_mtu_size;
   for (;;) {
-    if (max_output_bytes_per_frame * (float)handle->frame_per_packet >
+    /* Blue Bloom: also compare the exact frame size, so float rounding of the estimate can never let a packet's
+     * worth of frames exceed the MTU */
+    if (handle->encoded_frame_size * handle->frame_per_packet > max_mtu_limit ||
+        max_output_bytes_per_frame * (float)handle->frame_per_packet >
         (float)max_mtu_limit) {
       handle->frame_per_packet -= 1;
     } else {
@@ -317,22 +322,27 @@ static int encoder_get_bitrate_inx(uint32_t bitrate, const uint32_t *bitrate_tab
   return LV5E_INT_OK;
 }
 
+/* Blue Bloom: the next frame boundary with an empty packet queue switches to bitrate_kbps (encoder_encode) */
+static void encoder_schedule_bitrate(lv5e_parameters_t *lhdc, uint32_t bitrate_kbps) {
+  if (bitrate_kbps != lhdc->last_bitrate) {
+    lhdc->last_bitrate = bitrate_kbps;
+    lhdc->update_frame_info = true;
+  }
+}
+
+/* Blue Bloom: compares the bitrate itself instead of mapping last_bitrate back to an index. Same result while only
+ * table bitrates are set (the table holds distinct values, so index and bitrate correspond one to one); after
+ * lhdcv5_enc_set_bitrate_kbps the old mapping would round a custom bitrate up to the next index and could skip a
+ * switch to that index */
 static int encoder_set_target_bitrate_inx(lv5e_parameters_t *lhdc, uint32_t bitrate_inx) {
-  uint32_t last_bitrate_inx;
+  uint32_t bitrate_kbps;
   if (bitrate_inx > LHDC_QUALITY_MAX_BITRATE) {
     return LV5E_INT_ERR;
   }
-  if (encoder_get_bitrate_inx(lhdc->last_bitrate, lhdc->bitrate_table,
-                              &last_bitrate_inx) != LV5E_INT_OK) {
+  if (encoder_get_bitrate(bitrate_inx, lhdc->bitrate_table, &bitrate_kbps) != LV5E_INT_OK) {
     return LV5E_INT_ERR;
   }
-  if (bitrate_inx != last_bitrate_inx) {
-    if (encoder_get_bitrate(bitrate_inx, lhdc->bitrate_table, &lhdc->last_bitrate) !=
-        LV5E_INT_OK) {
-      return LV5E_INT_ERR;
-    }
-    lhdc->update_frame_info = true;
-  }
+  encoder_schedule_bitrate(lhdc, bitrate_kbps);
   return LV5E_INT_OK;
 }
 
@@ -355,6 +365,10 @@ static int encoder_set_max_bitrate_inx(lv5e_parameters_t *lhdc, uint32_t max_bit
     if (lhdc->last_bitrate > upd_max_bitrate) {
       if (encoder_set_target_bitrate_inx(lhdc, lhdc->max_bitrate_inx) != LV5E_INT_OK) {
         return LV5E_INT_ERR;
+      }
+      /* Blue Bloom: a custom bitrate clamped to the maximum is that index now */
+      if (lhdc->quality_status == LHDC_QUALITY_CUSTOM) {
+        lhdc->quality_status = lhdc->max_bitrate_inx;
       }
     }
   }
@@ -379,6 +393,10 @@ static int encoder_set_min_bitrate_inx(lv5e_parameters_t *lhdc, uint32_t min_bit
     if (lhdc->last_bitrate < upd_min_bitrate) {
       if (encoder_set_target_bitrate_inx(lhdc, lhdc->min_bitrate_inx) != LV5E_INT_OK) {
         return LV5E_INT_ERR;
+      }
+      /* Blue Bloom: a custom bitrate clamped to the minimum is that index now */
+      if (lhdc->quality_status == LHDC_QUALITY_CUSTOM) {
+        lhdc->quality_status = lhdc->min_bitrate_inx;
       }
     }
   }
@@ -627,6 +645,54 @@ int32_t lhdcv5_enc_set_bitrate_index(lhdcv5_enc_t *h, uint32_t bitrate_inx,
   if (encoder_set_target_bitrate_inx(&h->enc, upd_bitrate_inx) != LV5E_INT_OK) {
     return LHDC_FRET_ERROR;
   }
+  return LHDC_FRET_SUCCESS;
+}
+
+/* Blue Bloom */
+int32_t lhdcv5_enc_frame_bytes(uint32_t sample_rate, uint32_t bitrate_kbps, uint32_t *frame_bytes) {
+  const int32_t channels = 2;
+  const uint32_t header_bytes = 2; /* lv5e_enc_get_encoded_frame_size: extra_bytes */
+  int32_t channel_bytes;
+  if (frame_bytes == NULL) {
+    return LHDC_FRET_INVALID_HANDLE_CB;
+  }
+  if (bitrate_kbps < LHDC_BITRATE_KBPS_MIN || bitrate_kbps > LHDC_BITRATE_KBPS_MAX ||
+      expected_samples_per_frame(sample_rate) == 0 || sample_rate > LV5E_KHZ_MAX) {
+    return LHDC_FRET_INVALID_INPUT_PARAM;
+  }
+  channel_bytes = lv5e_enc_lossy_channel_bytes(channels, (int32_t)sample_rate, (int32_t)LHDC_FRAME_5MS,
+                                               (int32_t)(bitrate_kbps * 1000));
+  if (channel_bytes <= 0) {
+    return LHDC_FRET_INVALID_INPUT_PARAM;
+  }
+  *frame_bytes = header_bytes + (uint32_t)(channels * channel_bytes);
+  return LHDC_FRET_SUCCESS;
+}
+
+/* Blue Bloom */
+int32_t lhdcv5_enc_set_bitrate_kbps(lhdcv5_enc_t *h, uint32_t bitrate_kbps) {
+  lv5e_parameters_t *p;
+  uint32_t frame_bytes;
+  if (h == NULL) {
+    return LHDC_FRET_INVALID_HANDLE_CB;
+  }
+  if (h->enc_type != LHDC_ENC_TYPE_LHDC) {
+    return LHDC_FRET_INVALID_CODEC;
+  }
+  p = &h->enc;
+  if (check_frame_config(p) != LV5E_INT_OK) {
+    return LHDC_FRET_CODEC_NOT_READY;
+  }
+  if (lhdcv5_enc_frame_bytes(p->sample_rate, bitrate_kbps, &frame_bytes) != LHDC_FRET_SUCCESS ||
+      bitrate_kbps < p->bitrate_table[p->min_bitrate_inx] ||
+      bitrate_kbps > p->bitrate_table[p->max_bitrate_inx]) {
+    return LHDC_FRET_INVALID_INPUT_PARAM;
+  }
+  if (frame_bytes > p->host_mtu_size) {
+    return LHDC_FRET_BUF_NOT_ENOUGH;
+  }
+  encoder_schedule_bitrate(p, bitrate_kbps);
+  p->quality_status = LHDC_QUALITY_CUSTOM;
   return LHDC_FRET_SUCCESS;
 }
 

@@ -371,11 +371,15 @@ final class AppModel {
         codecSettingsChanged()
     }
 
-    // Codecs available on the current device (implemented here and supported by the headphones), in priority order
+    // Codecs available on the current device (implemented here and supported by the headphones at a sample rate we can
+    // stream), in priority order
     var availableCodecs: [CodecID] {
         guard let record = activeRecord else { return [] }
-        let supported = Set(record.codecs.compactMap(\.codec))
-        return settings.codecPriority.filter(supported.contains)
+        return availableCodecs(for: record)
+    }
+
+    func availableCodecs(for record: DeviceRecord) -> [CodecID] {
+        settings.codecPriority.filter(record.availableCodecIDs.contains)
     }
 
     // MARK: Controller
@@ -522,7 +526,7 @@ final class AppModel {
         case .always: return true
         case .system: return false
         case .automatic:
-            let supported = Set(codecs.filter { !$0.sampleRates.isEmpty }.compactMap(\.codec)).subtracting(settings.disabledCodecs)
+            let supported = record.availableCodecIDs.subtracting(settings.disabledCodecs)
             if let preferred = record.preferredCodec, supported.contains(preferred) { return true }
             // Each codec declares whether it is clearly better than macOS's built-in AAC (A2DPCodec isPremium)
             if supported.contains(where: { A2DPCodec.codec(id: $0)?.isPremium == true }) { return true }
