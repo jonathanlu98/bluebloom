@@ -2,7 +2,8 @@
 // builds a backlog at bitrates above its capacity. Checks: a big step (LHDC V5 480 → 900 kbps) the link never holds keeps backing off
 // past the 5 minute cap after 3 failures in a row, up to 30 minutes; small steps stay at the cap; a raise that fails late in its trial
 // is locked out too; holding a tier through its trial clears it and the tiers below, not the ones above; restartProbing forgets
-// failures; results are reused by key, not when forgotten, and an adapter alive when they are forgotten does not save its own.
+// failures; results are reused by key, not when forgotten, and an adapter alive when they are forgotten does not save its own;
+// raiseInterval (LHDC V5's finer ladder) replaces the raise wait and doubles under slow recovery, and 0 keeps the default.
 // Runs once with the timings of the Wi-Fi band this Mac is on, and once more with the slow recovery timings of 2.4 GHz Wi-Fi when
 // it is not on 2.4 GHz (forced in memory, never written to the app's settings).
 // bazel run //tools/codectest:bitrate_adapter (or bazel test); exit code is 0 when everything passes.
@@ -237,6 +238,27 @@ static void SavedResults(void) {
     Check(fabs(reused.kbps - 480) < 0.5, @"one that restarted since saves its results again");
 }
 
+static void RaiseInterval(void) {
+    printf("raiseInterval: 0 keeps the default wait, 4 s waits 4 s (8 s under slow recovery)\n");
+    for (NSNumber *interval in @[ @0, @4 ]) {
+        BitrateAdapter *adapter = [[BitrateAdapter alloc] initWithName:@"Test" tierKbps:@[ @900, @850, @825, @800 ] startTier:3
+                                                                  key:[NSString stringWithFormat:@"test/raise-interval-%@", interval]];
+        adapter.raiseInterval = interval.doubleValue;
+        Sim *sim = [[Sim alloc] initWithAdapter:adapter capacity:^double(double now) { return 2000; } failAfter:0];
+        [sim runFor:3 * RaiseSeconds() + 1];
+        double wait = interval.doubleValue > 0 ? (gSlow ? interval.doubleValue * 2 : interval.doubleValue) : RaiseSeconds();
+        NSMutableArray<NSString *> *times = [NSMutableArray array];
+        BOOL ok = sim.raises.count == 3;
+        for (NSUInteger i = 0; i < sim.raises.count; i++) {
+            double at = sim.raises[i][0].doubleValue;
+            [times addObject:[NSString stringWithFormat:@"%.2f", at]];
+            ok = ok && fabs(at - wait * (i + 1)) <= kStep * (i + 2);
+        }
+        Check(ok, [NSString stringWithFormat:@"raiseInterval %@: raises at %@ s (every %.0f s expected)", interval,
+                                             [times componentsJoinedByString:@", "], wait]);
+    }
+}
+
 // BitrateAdapter's slow recovery (2.4 GHz timings) without touching the app's settings: BBExperiments setSlowABR: writes them, so
 // set the cached value it reads on the media thread directly
 static void ForceSlowRecovery(BOOL on) {
@@ -257,6 +279,7 @@ static void RunAll(void) {
     HoldingClearsTheTierAndBelow();
     RestartForgets();
     SavedResults();
+    RaiseInterval();
 }
 
 int main(void) {

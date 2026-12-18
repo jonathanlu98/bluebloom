@@ -114,6 +114,17 @@ struct DeviceRecord {
     // ("<plugin>/<control>"): given back to the control channel when it starts, as assumed, never as confirmed
     var controlValues: [String: StoredControlValue] = [:]
 
+    // Codecs implemented here that the headphones declare with at least one sample rate we can stream; a codec the
+    // headphones declare without such a rate cannot be chosen
+    var availableCodecIDs: Set<CodecID> {
+        Set(codecs.compactMap { $0.sampleRates.isEmpty ? nil : $0.codec })
+    }
+
+    // The codec chosen for these headphones while it is still available; nil (automatic) otherwise
+    var availablePreferredCodec: CodecID? {
+        preferredCodec.flatMap { availableCodecIDs.contains($0) ? $0 : nil }
+    }
+
     // The user's own commands that are on, as the engine runs them
     var ownCommands: [HeadsetCommand] {
         commands.compactMap(\.command).map { command in

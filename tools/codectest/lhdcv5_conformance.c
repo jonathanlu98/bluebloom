@@ -7,6 +7,8 @@
 // 2. lhdcv5_a2dp: packet structure (payload header, sequence number, whole frames of the expected size, packets within the
 //    MTU), timestamps, exact on-air bitrate, bitrate switches only between packets, headphone limits, the 16-bit path, and
 //    rejected configurations; plus encode time.
+// 3. Bitrates between the indexes (lhdcv5_enc_set_bitrate_kbps / lhdcv5_a2dp_set_bitrate_kbps, Blue Bloom additions): exact
+//    frame sizes, switches mixed with index switches, limits, and packets at the exact MTU boundary.
 // bazel run //tools/codectest:lhdcv5_conformance; exit code is 0 when everything passes.
 // --print-reference prints the digests of part 1 instead of checking them.
 #include <CommonCrypto/CommonDigest.h>
@@ -206,14 +208,20 @@ typedef struct {
     uint64_t pcm_frames;    // samples per channel covered by packets
 } StreamStats;
 
-// Encodes `calls` blocks and checks every packet; switches (if any) change the index at the given call
+// Frame size of the bitrate the wrapper is set to now (index or kbps)
+static size_t current_frame_bytes(const lhdcv5_a2dp *codec, int rate) {
+    return lhdcv5_a2dp_frame_bytes_for_kbps(rate, lhdcv5_a2dp_bitrate_kbps(codec));
+}
+
+// Encodes `calls` blocks and checks every packet; switches (if any) change the bitrate at the given call: values below
+// kLhdcV5IndexCount are indexes (lhdcv5_a2dp_set_index), others kbps (lhdcv5_a2dp_set_bitrate_kbps)
 static bool check_stream(lhdcv5_a2dp *codec, int rate, size_t max_payload, int calls, const int *switches, int switch_count,
                          StreamStats *stats, const char *label) {
     size_t block = lhdcv5_a2dp_frames_per_call(codec);
     uint8_t *pcm = malloc(block * 6);
     uint8_t *out = malloc(max_payload);
     Signal s = { 0xBEEF, { 0, 0, 0 }, 0 };
-    size_t previous_size = lhdcv5_a2dp_frame_bytes(rate, lhdcv5_a2dp_index(codec));
+    size_t previous_size = current_frame_bytes(codec, rate);
     uint8_t sequence = 0;
     uint64_t fed = 0;
     bool ok = true;
@@ -222,8 +230,11 @@ static bool check_stream(lhdcv5_a2dp *codec, int rate, size_t max_payload, int c
     for (int i = 0; i < calls && ok; i++) {
         for (int k = 0; k < switch_count; k++) {
             if (switches[2 * k] != i) continue;
-            previous_size = lhdcv5_a2dp_frame_bytes(rate, lhdcv5_a2dp_index(codec));
-            if (lhdcv5_a2dp_set_index(codec, switches[2 * k + 1], message, sizeof message) < 0) {
+            previous_size = current_frame_bytes(codec, rate);
+            int value = switches[2 * k + 1];
+            int result = value < kLhdcV5IndexCount ? lhdcv5_a2dp_set_index(codec, value, message, sizeof message)
+                                                   : lhdcv5_a2dp_set_bitrate_kbps(codec, value, message, sizeof message);
+            if (result < 0) {
                 fail(message, label);
                 ok = false;
             }
@@ -239,7 +250,7 @@ static bool check_stream(lhdcv5_a2dp *codec, int rate, size_t max_payload, int c
         }
         if (length == 0) continue;
         int frames = out[0] >> kLhdcV5HeaderFrameShift;
-        size_t current_size = lhdcv5_a2dp_frame_bytes(rate, lhdcv5_a2dp_index(codec));
+        size_t current_size = current_frame_bytes(codec, rate);
         if ((size_t)length > max_payload) { fail("packet longer than the MTU allows", label); ok = false; }
         if ((out[0] & 3) != 0) { fail("fragmentation bits set in the payload header", label); ok = false; }
         if (out[1] != sequence++) { fail("payload header sequence number out of order", label); ok = false; }
@@ -409,11 +420,196 @@ static void check_wrapper(void) {
     }
 }
 
+// ---------------- part 3: bitrates between the indexes ----------------
+
+static const int kCustomKbps[] = { 525, 550, 600, 700, 750, 800, 825, 850 };
+static const int kCustomCount = sizeof kCustomKbps / sizeof kCustomKbps[0];
+
+static void check_custom_bitrates(void) {
+    char label[128], message[200];
+    int streams = 0, packets = 0;
+    // The size query: the index bitrates agree with the index formula; every frame the library makes at a custom bitrate
+    // has exactly the queried size
+    for (int r = 0; r < 4; r++) {
+        int rate = (int)kRates[r];
+        for (int index = 0; index < kLhdcV5IndexCount; index++) {
+            uint32_t bytes = 0;
+            if (lhdcv5_enc_frame_bytes((uint32_t)rate, (uint32_t)lhdcv5_a2dp_kbps(rate, index), &bytes) != LHDC_FRET_SUCCESS ||
+                bytes != lhdcv5_a2dp_frame_bytes(rate, index)) {
+                snprintf(label, sizeof label, "%d Hz index %d", rate, index);
+                fail("lhdcv5_enc_frame_bytes differs from the index frame size", label);
+            }
+        }
+        uint32_t bytes = 0;
+        if (lhdcv5_enc_frame_bytes((uint32_t)rate, 63, &bytes) == LHDC_FRET_SUCCESS ||
+            lhdcv5_enc_frame_bytes((uint32_t)rate, 1001, &bytes) == LHDC_FRET_SUCCESS) {
+            fail("lhdcv5_enc_frame_bytes accepted a bitrate outside 64-1000 kbps", "frame size query");
+        }
+    }
+    if (lhdcv5_a2dp_frame_bytes_for_kbps(88200, 500) != 0) fail("frame size at 88.2 kHz", "frame size query");
+
+    // Streams at each custom bitrate: whole frames of the queried size, packets within the MTU, exact on-air bitrate
+    static const size_t payloads[] = { 663, 883 };
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < kCustomCount; c++) {
+            for (int p = 0; p < 2; p++) {
+                int rate = (int)kRates[r], kbps = kCustomKbps[c];
+                snprintf(label, sizeof label, "%d Hz %d kbps payload %zu", rate, kbps, payloads[p]);
+                lhdcv5_a2dp *codec = lhdcv5_a2dp_open(rate, 24, kLhdcV5IndexMid, kLhdcV5IndexHigh1, kLhdcV5IndexLow0, payloads[p], message, sizeof message);
+                if (!codec) { fail(message, label); continue; }
+                bool fits = lhdcv5_a2dp_frame_bytes_for_kbps(rate, kbps) + kLhdcV5PayloadHeaderSize <= payloads[p];
+                int result = lhdcv5_a2dp_set_bitrate_kbps(codec, kbps, message, sizeof message);
+                if (!fits) {
+                    if (result == 0) fail("switched to a bitrate whose frame does not fit", label);
+                    lhdcv5_a2dp_close(codec);
+                    continue;
+                }
+                if (result < 0 || lhdcv5_a2dp_bitrate_kbps(codec) != kbps || lhdcv5_a2dp_index(codec) != -1) {
+                    fail(result < 0 ? message : "bitrate or index after switching", label);
+                    lhdcv5_a2dp_close(codec);
+                    continue;
+                }
+                StreamStats stats;
+                // Switched before the first encode (empty queue), so every frame is at the custom bitrate
+                if (check_stream(codec, rate, payloads[p], 400, NULL, 0, &stats, label)) {
+                    double expected = lhdcv5_a2dp_frame_bytes_for_kbps(rate, kbps) * 8.0 * rate / lhdcv5_a2dp_frames_per_call(codec) / 1000;
+                    double measured = stats.frame_bytes * 8.0 * rate / stats.pcm_frames / 1000;
+                    if (measured != expected || measured < kbps * 0.995 || measured > kbps * 1.06) {
+                        snprintf(message, sizeof message, "bitrate %.2f kbps, expected %.2f (nominal %d)", measured, expected, kbps);
+                        fail(message, label);
+                    }
+                    streams++;
+                    packets += stats.packets;
+                }
+                lhdcv5_a2dp_close(codec);
+            }
+        }
+    }
+    printf("Custom bitrates: %d streams, %d packets checked\n", streams, packets);
+
+    // Switches between custom bitrates and indexes in both directions land between packets. An index switch right after a
+    // custom bitrate it would round up to (550 → 900 kbps) must take effect
+    for (int r = 0; r < 4; r++) {
+        int rate = (int)kRates[r];
+        snprintf(label, sizeof label, "%d Hz custom bitrate switches", rate);
+        lhdcv5_a2dp *codec = lhdcv5_a2dp_open(rate, 24, kLhdcV5IndexMid, kLhdcV5IndexHigh1, kLhdcV5IndexLow0, 883, message, sizeof message);
+        if (!codec) { fail(message, label); continue; }
+        static const int switches[] = { 20, 550, 60, kLhdcV5IndexHigh, 100, 825, 101, 600, 150, kLhdcV5IndexLow, 200, 750, 260, 700, 330, 900 };
+        StreamStats stats;
+        check_stream(codec, rate, 883, 400, switches, 8, &stats, label);
+        uint32_t quality = 0;
+        if (lhdcv5_a2dp_index(codec) != kLhdcV5IndexHigh || lhdcv5_a2dp_bitrate_kbps(codec) != 900) fail("index after the last switch", label);
+        lhdcv5_a2dp_close(codec);
+        lhdcv5_enc_t *direct = lhdcv5_enc_new(LHDC_VERSION_1);
+        if (!direct || lhdcv5_enc_init_encoder(direct, (uint32_t)rate, 24, kLhdcV5IndexMid, 881, LHDC_ENC_INTERVAL_20MS) != 0 ||
+            lhdcv5_enc_set_bitrate_kbps(direct, 550) != 0 || lhdcv5_enc_get_quality_mode(direct, &quality) != 0 || quality != LHDC_QUALITY_CUSTOM) {
+            fail("quality mode after a custom bitrate", label);
+        } else {
+            uint32_t kbps = 0;
+            if (lhdcv5_enc_set_bitrate_index(direct, kLhdcV5IndexHigh, true) != 0 || lhdcv5_enc_get_last_bitrate(direct, &kbps) != 0 || kbps != 900) {
+                fail("index switch after a custom bitrate it rounds up to was skipped", label);
+            }
+        }
+        if (direct) lhdcv5_enc_free(direct);
+        // A custom bitrate the max or min index then clamps becomes that index (quality mode included); one they leave alone
+        // stays custom
+        snprintf(label, sizeof label, "%d Hz custom bitrate clamped by max/min", rate);
+        direct = lhdcv5_enc_new(LHDC_VERSION_1);
+        uint32_t kbps = 0;
+        bool ok = direct && lhdcv5_enc_init_encoder(direct, (uint32_t)rate, 24, kLhdcV5IndexMid, 881, LHDC_ENC_INTERVAL_20MS) == 0 &&
+                  lhdcv5_enc_set_bitrate_kbps(direct, 850) == 0 && lhdcv5_enc_set_max_bitrate_index(direct, kLhdcV5IndexHigh) == 0 &&
+                  lhdcv5_enc_get_quality_mode(direct, &quality) == 0 && quality == LHDC_QUALITY_CUSTOM &&
+                  lhdcv5_enc_get_last_bitrate(direct, &kbps) == 0 && kbps == 850 &&
+                  lhdcv5_enc_set_max_bitrate_index(direct, kLhdcV5IndexMid) == 0 && lhdcv5_enc_get_quality_mode(direct, &quality) == 0 &&
+                  quality == kLhdcV5IndexMid && lhdcv5_enc_get_last_bitrate(direct, &kbps) == 0 && kbps == (uint32_t)lhdcv5_a2dp_kbps(rate, kLhdcV5IndexMid) &&
+                  lhdcv5_enc_set_bitrate_kbps(direct, 350) == 0 && lhdcv5_enc_set_min_bitrate_index(direct, kLhdcV5IndexLow) == 0 &&
+                  lhdcv5_enc_get_quality_mode(direct, &quality) == 0 && quality == kLhdcV5IndexLow &&
+                  lhdcv5_enc_get_last_bitrate(direct, &kbps) == 0 && kbps == 400;
+        if (!ok) fail("quality mode or bitrate after clamping a custom bitrate", label);
+        if (direct) lhdcv5_enc_free(direct);
+    }
+
+    // Limits: outside the headphones' range, or a frame that does not fit, is refused and the bitrate stays
+    lhdcv5_a2dp *limited = lhdcv5_a2dp_open(48000, 24, kLhdcV5IndexLow, kLhdcV5IndexMid, kLhdcV5IndexLow3, 883, message, sizeof message);
+    if (!limited || lhdcv5_a2dp_set_bitrate_kbps(limited, 550, message, sizeof message) == 0 ||
+        lhdcv5_a2dp_set_bitrate_kbps(limited, 200, message, sizeof message) == 0 || lhdcv5_a2dp_bitrate_kbps(limited) != 400) {
+        fail("a custom bitrate outside the headphones' range was not refused", "custom limits");
+    }
+    lhdcv5_a2dp_close(limited);
+
+    // Exact MTU boundary: a payload of exactly 2 + frame bytes takes the bitrate, one byte less refuses it; and in the
+    // library the packets at every MTU from 300 to 1007 stay within it for every custom bitrate that fits
+    for (int r = 0; r < 4; r++) {
+        int rate = (int)kRates[r];
+        for (int c = 0; c < kCustomCount; c++) {
+            int kbps = kCustomKbps[c];
+            size_t exact = kLhdcV5PayloadHeaderSize + lhdcv5_a2dp_frame_bytes_for_kbps(rate, kbps);
+            snprintf(label, sizeof label, "%d Hz %d kbps exact MTU %zu", rate, kbps, exact);
+            lhdcv5_a2dp *at = lhdcv5_a2dp_open(rate, 24, kLhdcV5IndexLow, kLhdcV5IndexHigh1, kLhdcV5IndexLow0, exact, message, sizeof message);
+            lhdcv5_a2dp *below = lhdcv5_a2dp_open(rate, 24, kLhdcV5IndexLow, kLhdcV5IndexHigh1, kLhdcV5IndexLow0, exact - 1, message, sizeof message);
+            if (!at || lhdcv5_a2dp_set_bitrate_kbps(at, kbps, message, sizeof message) != 0) {
+                fail("refused at exactly one frame per packet", label);
+            } else {
+                StreamStats stats;
+                check_stream(at, rate, exact, 120, NULL, 0, &stats, label);
+            }
+            if (below && lhdcv5_a2dp_set_bitrate_kbps(below, kbps, message, sizeof message) == 0) fail("took a frame one byte over the MTU", label);
+            lhdcv5_a2dp_close(at);
+            lhdcv5_a2dp_close(below);
+        }
+    }
+    int boundary_runs = 0;
+    for (int r = 0; r < 4; r++) {
+        uint32_t rate = kRates[r];
+        for (uint32_t mtu = LHDC_MTU_MIN; mtu <= 1007; mtu += 7) {
+            for (int c = 0; c < kCustomCount; c++) {
+                uint32_t kbps = (uint32_t)kCustomKbps[c], bytes = 0;
+                lhdcv5_enc_frame_bytes(rate, kbps, &bytes);
+                lhdcv5_enc_t *h = lhdcv5_enc_new(LHDC_VERSION_1);
+                if (!h || lhdcv5_enc_init_encoder(h, rate, 24, LHDC_QUALITY_LOW, mtu, LHDC_ENC_INTERVAL_20MS) != 0) {
+                    fail("setup", "MTU sweep");
+                    if (h) lhdcv5_enc_free(h);
+                    continue;
+                }
+                int32_t set = lhdcv5_enc_set_bitrate_kbps(h, kbps);
+                if (bytes > mtu) {
+                    if (set != LHDC_FRET_BUF_NOT_ENOUGH) fail("took a frame longer than the MTU", "MTU sweep");
+                    lhdcv5_enc_free(h);
+                    continue;
+                }
+                if (set != LHDC_FRET_SUCCESS) {
+                    snprintf(label, sizeof label, "%u Hz %u kbps MTU %u", rate, kbps, mtu);
+                    fail("refused a frame that fits", label);
+                    lhdcv5_enc_free(h);
+                    continue;
+                }
+                uint32_t block = 0;
+                lhdcv5_enc_get_block_size(h, &block);
+                uint8_t pcm[960 * 6], out[2048];
+                Signal s = { 11, { 0, 0, 0 }, 0 };
+                for (int i = 0; i < 40; i++) {
+                    fill_pcm(&s, pcm, block, 24, 4, (uint64_t)i * block);
+                    uint32_t written = 0, frames = 0;
+                    if (lhdcv5_enc_encode(h, pcm, (size_t)block * 6, out, sizeof out, &written, &frames) != LHDC_FRET_SUCCESS || written > mtu) {
+                        snprintf(label, sizeof label, "%u Hz %u kbps MTU %u", rate, kbps, mtu);
+                        fail("packet over the MTU or encode error", label);
+                        break;
+                    }
+                }
+                boundary_runs++;
+                lhdcv5_enc_free(h);
+            }
+        }
+    }
+    printf("Custom bitrate limits and MTU boundary: checked (%d MTU sweep runs)\n", boundary_runs);
+}
+
 int main(int argc, char **argv) {
     bool print = argc > 1 && strcmp(argv[1], "--print-reference") == 0;
     check_reference(print);
     if (print) return 0;
     check_wrapper();
+    check_custom_bitrates();
     printf(g_failures ? "%d failed\n" : "All passed\n", g_failures);
     return g_failures ? 1 : 0;
 }
