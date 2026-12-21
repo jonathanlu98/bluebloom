@@ -2,8 +2,8 @@
 // with the test playing the headphones on the other end, byte for byte. No Bluetooth and no headphones involved.
 // As target: UNIT INFO and SUBUNIT INFO; button presses (PASS THROUGH: every operation the engine names, press and
 // release, an operation it has no name for, a frame carrying operation data); the headphones' vendor-dependent commands
-// (GetCapabilities, RegisterNotification, GetPlayStatus, GetElementAttributes, an unknown PDU, an unknown event, missing
-// parameters) with the PDU echoed in the reply; every event the capability answer advertises being accepted when the
+// (GetCapabilities, RegisterNotification, GetPlayStatus, GetElementAttributes, SetAddressedPlayer, an unknown PDU, an unknown
+// event, missing parameters) with the PDU echoed in the reply; every event the capability answer advertises being accepted when the
 // headphones subscribe to it; the playback status notification (INTERIM, then one CHANGED per subscription).
 // As controller: the capability query and its retry, the volume subscription and its renewal, absolute volume clamping,
 // transaction labels not being reused while a reply is still pending.
@@ -41,10 +41,11 @@ enum {
     kGetPlayStatus = 0x30,
     kRegisterNotification = 0x31,
     kSetAbsoluteVolume = 0x50,
+    kSetAddressedPlayer = 0x60,
     kUnassignedPdu = 0x7F,
 };
 enum { kEventPlaybackStatus = 0x01, kEventTrack = 0x02, kEventVolume = 0x0D, kUnassignedEvent = 0x7F };
-enum { kErrorInvalidCommand = 0x00, kErrorInvalidParameter = 0x01 };
+enum { kErrorInvalidCommand = 0x00, kErrorInvalidParameter = 0x01, kStatusNoError = 0x04 };
 enum { kStatusPlaying = 0x01, kStatusPaused = 0x02 };
 static const uint8_t kPanel = 0x48;  // subunit type panel (0x09), subunit ID 0
 
@@ -371,6 +372,11 @@ static int TestTargetCommands(void) {
     [h write:Vendor(8, NO, kCtControl, kUnassignedPdu, BYTES(0x00))];
     m = [h read];
     EXPECT(IsVendorReply(m, 8, kCtRejected, kUnassignedPdu, BYTES(kErrorInvalidCommand)), @"unknown PDU 0x%02X: REJECTED with that PDU, invalid command (%@)", kUnassignedPdu, Hex(m.raw));
+
+    // Choosing the player the "addressed player changed" notification names (ID 1): ACCEPTED, status 0x04 (completed without error)
+    [h write:Vendor(9, NO, kCtControl, kSetAddressedPlayer, BYTES(0x00, 0x01))];
+    m = [h read];
+    EXPECT(IsVendorReply(m, 9, kCtAccepted, kSetAddressedPlayer, BYTES(kStatusNoError)), @"SetAddressedPlayer(1): ACCEPTED without error (%@)", Hex(m.raw));
     return failures;
 }
 
