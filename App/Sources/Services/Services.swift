@@ -243,28 +243,58 @@ enum MediaKeys {
         if canPostKeys { rememberTrustedBuild() }
     }
 
+    // A tccutil reset is running; the prompt comes when it ends, so a press meanwhile does not start a second one
+    private static var resetRunning = false
+
+    // Main thread only (the Settings toggle and the AVRCP button callback). Marks the prompt as shown, so a press that comes
+    // before the permission is granted does not bring up a second one right after the first
     static func requestAccess() {
         guard !canPostKeys else {
             rememberTrustedBuild()
             return
         }
-        if let buildID, UserDefaults.standard.string(forKey: buildKey) != buildID, let bundleID = Bundle.main.bundleIdentifier {
-            UserDefaults.standard.set(buildID, forKey: buildKey)
+        askedSinceTrusted = true
+        guard !resetRunning else { return }
+        guard let buildID, UserDefaults.standard.string(forKey: buildKey) != buildID, let bundleID = Bundle.main.bundleIdentifier else {
+            BBLogMessage("Accessibility: no permission, asking for it")
+            showPrompt()
+            return
+        }
+        // tccutil runs off the main thread (waiting for it there blocks for tens of milliseconds and lets timers and main-queue
+        // work run in the middle of the caller); the prompt comes back on the main queue when it ends. The build is remembered
+        // only when the reset succeeded, so a failed one is tried again at the next request instead of being skipped for this build
+        resetRunning = true
+        DispatchQueue.global(qos: .userInitiated).async {
             let reset = Process()
             reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             reset.arguments = ["reset", "Accessibility", bundleID]
             reset.standardOutput = FileHandle.nullDevice
             reset.standardError = FileHandle.nullDevice
+            reset.terminationHandler = { process in
+                let status = process.terminationStatus
+                DispatchQueue.main.async {
+                    resetRunning = false
+                    if status == 0 { UserDefaults.standard.set(buildID, forKey: buildKey) }
+                    BBLogMessage(status == 0
+                        ? "Accessibility: no permission on a new build, cleared this app's old entry and asking again"
+                        : "Accessibility: no permission on a new build, clearing this app's old entry failed (tccutil exit \(status)); asking again")
+                    showPrompt()
+                }
+            }
             do {
                 try reset.run()
-                reset.waitUntilExit()
-                BBLogMessage("Accessibility: no permission on a new build, cleared this app's old entry (tccutil exit \(reset.terminationStatus)) and asking again")
             } catch {
-                BBLogMessage("Accessibility: no permission on a new build, could not clear this app's old entry (\(error.localizedDescription)); asking again")
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    resetRunning = false
+                    BBLogMessage("Accessibility: no permission on a new build, could not run tccutil (\(message)); asking again")
+                    showPrompt()
+                }
             }
-        } else {
-            BBLogMessage("Accessibility: no permission, asking for it")
         }
+    }
+
+    private static func showPrompt() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
@@ -288,10 +318,7 @@ enum MediaKeys {
                 let ask = !askedSinceTrusted
                 BBLogMessage(String(format: "Headphone button 0x%02X not sent: media keys are on but Blue Bloom has no Accessibility permission%@",
                                     operation, ask ? " (asking for it)" : ""))
-                if ask {
-                    askedSinceTrusted = true
-                    requestAccess()
-                }
+                if ask { requestAccess() }
                 return
             }
             askedSinceTrusted = false
@@ -300,22 +327,26 @@ enum MediaKeys {
                 BBLogMessage(String(format: "Headphone button 0x%02X ignored: sound is %@", operation, soundPlaying ? "already playing" : "not playing"))
                 return
             }
-            postMediaKey(key)
-            BBLogMessage(String(format: "Headphone button 0x%02X → media key %d posted", operation, key))
+            let posted = postMediaKey(key)
+            BBLogMessage(String(format: "Headphone button 0x%02X → media key %d: %@", operation, key, posted ? "posted" : "could not create the key event"))
             return
         }
         let ok = send?(command, nil) ?? false
         BBLogMessage(String(format: "Headphone button 0x%02X → media command %u: %@", operation, command, ok ? "sent" : "send failed"))
     }
 
-    private static func postMediaKey(_ key: Int32) {
-        for down in [true, false] {
+    // Posts the key down and up; false if an event could not be created. Both are created before either is posted, so a
+    // failure never leaves a key down without its key up
+    private static func postMediaKey(_ key: Int32) -> Bool {
+        let events = [true, false].compactMap { down -> CGEvent? in
             let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
             let data1 = Int((key << 16) | ((down ? 0xA : 0xB) << 8))
-            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags, timestamp: 0,
-                                           windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)
-            event?.cgEvent?.post(tap: .cghidEventTap)
+            return NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags, timestamp: 0,
+                                      windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)?.cgEvent
         }
+        guard events.count == 2 else { return false }
+        events.forEach { $0.post(tap: .cghidEventTap) }
+        return true
     }
 }
 

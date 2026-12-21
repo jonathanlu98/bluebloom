@@ -843,12 +843,13 @@ final class AppModel {
         }
     }
 
-    // Enables or disables automatic AWDL suppression while streaming; installs the privileged helper on demand when first enabled
+    // Turns the "Headphone buttons as media keys" setting on or off; turning it on asks for the Accessibility permission if missing
     func setButtonsAsMediaKeys(_ enabled: Bool) {
         settings.buttonsAsMediaKeys = enabled
         if enabled { MediaKeys.requestAccess() }
     }
 
+    // Enables or disables automatic AWDL suppression while streaming; installs the privileged helper on demand when first enabled
     func setPauseAWDLWhileStreaming(_ enabled: Bool) {
         guard !Snapshot.isActive else { return }
         if !enabled {
