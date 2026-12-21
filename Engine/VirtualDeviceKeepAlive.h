@@ -21,6 +21,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)pausePlaybackAndWait;
 // The same without blocking; done runs on the main queue
 + (void)pausePlaybackThen:(void (^)(void))done NS_SWIFT_NAME(pausePlayback(then:));
+// The same, saying whether a pause was sent (sound was playing into the device); done runs on the main queue
++ (void)pausePlaybackReportingThen:(void (^)(BOOL sent))done NS_SWIFT_NAME(pausePlaybackReporting(then:));
 
 @end
 

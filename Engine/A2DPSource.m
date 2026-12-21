@@ -2712,6 +2712,13 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     return YES;
 }
 
+- (BOOL)handToSystemWithReason:(NSString *)reason {
+    if (_stopping || _takeover.method == SourceTakeoverNone) return NO;
+    _handToSystem = YES;
+    [self stopWithReason:reason exitCode:SourceExitHandedToSystem];
+    return YES;
+}
+
 - (void)stopWithReason:(NSString *)reason exitCode:(int)exitCode {
     if (_stopping) return;
     _stopping = YES;

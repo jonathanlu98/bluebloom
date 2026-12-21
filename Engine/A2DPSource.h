@@ -139,6 +139,10 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 // Close the stream, drop the link, wait until it is really down (so nothing set on it survives) and end with
 // SourceExitRelink. Returns NO, doing nothing, while no link has been taken over yet or the session is already ending
 - (BOOL)relinkWithReason:(NSString *)reason;
+// Close the stream and hand the headphones to macOS, as when none of their codecs beats the system's: drop the link, then ask
+// bluetoothd for one ordinary connection, so it connects A2DP, HFP and AVRCP as usual; ends with SourceExitHandedToSystem.
+// Returns NO, doing nothing, while no link has been taken over yet or the session is already ending
+- (BOOL)handToSystemWithReason:(NSString *)reason;
 // Ahead of radio activity known to be coming: an adaptive bitrate holds one tier lower for this long (codecs with BitrateAdapter,
 // and LDAC's own adaptive bitrate). Nothing when not streaming or at a fixed bitrate
 - (void)braceFor:(double)seconds;
