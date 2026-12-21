@@ -143,3 +143,20 @@ cc_test(
     size = "small",
     deps = [":stream_controller_lib"],
 )
+
+# AVDTP signaling test: cutting signals out of one read, telling responses from the peer's commands, the AVDTP version from SDP
+# records, and capability discovery of an A2DPSource against a scripted peer on a socketpair (GitHub issue #19: the Ruark MR1
+# refuses GET_ALL_CAPABILITIES with signal ID 0). No Bluetooth. bazel test //tools/codectest:avdtp_signaling
+objc_library(
+    name = "avdtp_signaling_lib",
+    testonly = True,
+    srcs = ["avdtp_signaling.m"],
+    linkopts = ["-ObjC"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "avdtp_signaling",
+    size = "small",
+    deps = [":avdtp_signaling_lib"],
+)
