@@ -31,17 +31,21 @@ static NSString *const kPredicate = @"process == \"Music\" AND ((category == \"P
 }
 
 // A `log stream` started by an earlier run that ended without stop (crash, forced quit) keeps running under launchd and keeps
-// logd filtering every log line: end those. Matched by parent launchd (PID 1) and this monitor's own predicate
+// logd filtering every log line: end those. Matched by parent launchd (PID 1) and this monitor's own predicate; the child of a
+// running app, this one included, has that app as its parent and never matches, so launch need not wait for this.
+// In the background: waitUntilExit on the main thread would run the main queue's blocks in the middle of start
 + (void)endOrphanedStreams {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSTask *task = [NSTask new];
-        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pkill"];
-        task.arguments = @[@"-P", @"1", @"-U", [NSString stringWithFormat:@"%u", getuid()], @"-f", @"^/usr/bin/log stream --style compact --predicate process == \"Music\""];
-        task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
-        task.standardError = [NSFileHandle fileHandleWithNullDevice];
-        [task launchAndReturnError:nil];
-        [task waitUntilExit];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSTask *task = [NSTask new];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pkill"];
+            task.arguments = @[@"-P", @"1", @"-U", [NSString stringWithFormat:@"%u", getuid()], @"-f", @"^/usr/bin/log stream --style compact --predicate process == \"Music\""];
+            task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+            task.standardError = [NSFileHandle fileHandleWithNullDevice];
+            if (![task launchAndReturnError:nil]) return;
+            [task waitUntilExit];
+        });
     });
 }
 
