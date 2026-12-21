@@ -172,10 +172,12 @@ final class AppModel {
     // program records from a microphone. Observed: the menu shows it
     private var callHandover: CallHandover?
     @ObservationIgnored private let microphoneWatcher = MicrophoneWatcher()
-    // After a call: play again once the stream is back, only if Blue Bloom paused the player for the call, and only until then
+    // After a call: play again once the stream is back, only if the player was paused for the call, and only until then
     @ObservationIgnored private var resumeAfterCallUntil: Date?
     // The user took the headphones back while the call still runs: no new handover until the microphone is unused
     @ObservationIgnored private var keepDuringThisCall = false
+    // When the headphones last paused sound that was playing (their button, or on their own as a call rings)
+    @ObservationIgnored private var lastHeadphonesPause = Date.distantPast
     @ObservationIgnored private var callCheck: DispatchWorkItem?
     @ObservationIgnored private var connectAfterStop = false
     @ObservationIgnored private var streamSecondsAccumulator = 0
@@ -392,6 +394,10 @@ final class AppModel {
                     return
                 }
                 MediaKeys.handle(operation, soundPlaying: soundPlaying, asKeys: self?.settings.buttonsAsMediaKeys == true, volume: self?.volumeSync)
+                // Calls: the XM5 sends PAUSE on its own when a call rings, before the call app starts the microphone (observed
+                // 2026-12-21); a pause of playing sound just before the handover counts as one for the call (handOverForCall)
+                let pause = Int(operation) == Int(AvrcpOperation.pause.rawValue) || Int(operation) == Int(AvrcpOperation.stop.rawValue)
+                if pause, soundPlaying { self?.lastHeadphonesPause = Date() }
             }
         }
         volumeSync.sendVolumeHandler = { [weak self, weak controller] volume in
@@ -472,8 +478,8 @@ final class AppModel {
         // Leaving streaming (idle suspend, reconnecting, stopped): a new stream starts without the old stutter
         if previous == .streaming, status != .streaming { resetCoexistenceStutter() }
         let connected = status == .streaming || status == .idle
-        // Calls: back from a call with the stream open (output switched to Blue Bloom just below): play again, if Blue Bloom
-        // paused the player for the call and taking the headphones back did not take too long (they were off, out of range)
+        // Calls: back from a call with the stream open (output switched to Blue Bloom just below): play again, if the player was
+        // paused for the call and taking the headphones back did not take too long (they were off, out of range)
         if let until = resumeAfterCallUntil, callHandover == nil, connected {
             resumeAfterCallUntil = nil
             if Date() < until {
@@ -837,10 +843,13 @@ final class AppModel {
                                     previousOutputUID: AudioOutput.defaultOutput.flatMap(AudioOutput.uid(of:)))
         BBLogMessage("Call: handing the headphones to macOS while the microphone is in use")
         // Pause first, as when Blue Bloom is turned off: otherwise the music goes on and mixes into the call once the headphones
-        // are macOS's. Only a pause Blue Bloom sent is resumed after the call
+        // are macOS's. Resumed after the call (approved 2026-12-21): a pause Blue Bloom sent here, or one the headphones sent
+        // while sound played in the 5 s before (the XM5 pauses on its own when the call rings)
+        let pausedByHeadphones = Date().timeIntervalSince(lastHeadphonesPause) < 5
         pausePlaybackReporting { [weak self] paused in
             guard let self, self.callHandover?.address == address, self.controller === controller else { return }
-            self.callHandover?.resumeMusic = paused
+            self.callHandover?.resumeMusic = paused || pausedByHeadphones
+            if pausedByHeadphones, !paused { BBLogMessage("Call: the headphones paused the music just before the call, resumed after it") }
             // The session drops the link and asks bluetoothd for an ordinary connection, which brings up A2DP, HFP and AVRCP
             // for macOS (A2DPSource's hand-back path); the controller then waits in LinkStatusSystem until taken back
             if controller.handToSystem(withReason: "a call needs the headphones' microphone") {
@@ -1456,6 +1465,6 @@ struct CallHandover {
     // Default devices before the call (UIDs)
     let previousInputUID: String?
     let previousOutputUID: String?
-    // Blue Bloom paused the player for the call
+    // The player was paused for the call (by Blue Bloom, or by the headphones just before it): play again after it
     var resumeMusic = false
 }
