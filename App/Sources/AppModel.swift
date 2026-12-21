@@ -385,6 +385,12 @@ final class AppModel {
         }
         controller.remoteOperationHandler = { [weak self] operation, soundPlaying in
             MainActor.assumeIsolated {
+                // Calls: a press that arrives while the headphones are handed over goes nowhere. The XM5 sends PLAY as the
+                // closing session's stream closes (observed 2026-12-21), which would start the music again into the call
+                if self?.callHandover != nil {
+                    BBLogMessage(String(format: "Headphone button 0x%02X ignored: the headphones are being handed to macOS for a call", operation))
+                    return
+                }
                 MediaKeys.handle(operation, soundPlaying: soundPlaying, asKeys: self?.settings.buttonsAsMediaKeys == true, volume: self?.volumeSync)
             }
         }
