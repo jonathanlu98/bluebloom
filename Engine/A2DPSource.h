@@ -150,6 +150,10 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 @property (nonatomic, readonly) double headsetDelayMs;
 // UUID bluetoothd assigns to these headphones (macOS uses it as the accessory identifier when publishing the headphones' power source); nil until found
 @property (nonatomic, readonly, nullable) NSUUID *deviceIdentifier;
+// Whether the headphones offer the hands-free profile (HFP), which a call needs for their microphone: what this session knows
+// (it holds or looked up their HFP channel), else bluetoothd's service list, else macOS's SDP cache, which can still be empty
+// right after launch. May ask bluetoothd (synchronous); main queue
+@property (nonatomic, readonly) BOOL offersHandsfree;
 
 // Called after capabilities are queried (main queue), for caching and UI display; return NO to not stream and hand the headphones back to macOS (the session ends with SourceExitHandedToSystem)
 @property (nonatomic, copy, nullable) BOOL (^capabilitiesHandler)(NSArray<RemoteCodec *> *codecs);

@@ -272,5 +272,11 @@
   "Experiments": "实验开关",
   "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "用于排查断音，目前都没有被证实能避免断音。请一次只切换一个开关进行对比。隐藏不会改变开关状态；按住 Option 键点按“关于”中的版本号可再次显示。",
   "Experiments are now in Settings › Advanced": "实验开关已显示在“设置 › 高级”中",
-  "Experiments are hidden": "实验开关已隐藏"
+  "Experiments are hidden": "实验开关已隐藏",
+  "%@ is in a call through macOS": "%@ 正在通过 macOS 通话",
+  "For players that ignore the headphone buttons. Needs the Accessibility permission; a press wakes a sleeping display.": "适用于不响应耳机按键的播放器。需要“辅助功能”权限；按下按键会唤醒休眠的显示器。",
+  "Headphone buttons as media keys": "将耳机按键用作媒体键",
+  "In a call through macOS": "正在通过 macOS 通话",
+  "Use the headphones for calls": "通话时使用耳机",
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "当有 App 使用麦克风时，Blue Bloom 会把耳机交给 macOS，让通话使用耳机的麦克风，并在通话结束 5 秒后重新接管。"
 }

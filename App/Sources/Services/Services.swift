@@ -191,6 +191,7 @@ enum DriverManager {
 // Play and pause both become the play/pause key, a toggle, so a PLAY that arrives while sound plays and a PAUSE / STOP while
 // it does not are dropped: the headphones send them from the status Blue Bloom reported, which can lag by up to the 200 ms
 // idle tick, and the toggle would invert the state. MediaRemote commands are not toggles and are never dropped
+@MainActor
 enum MediaKeys {
     private typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
     private static let send: SendCommand? = {
@@ -246,10 +247,12 @@ enum MediaKeys {
     // A tccutil reset is running; the prompt comes when it ends, so a press meanwhile does not start a second one
     private static var resetRunning = false
 
-    // Main thread only (the Settings toggle and the AVRCP button callback). Marks the prompt as shown, so a press that comes
-    // before the permission is granted does not bring up a second one right after the first
-    static func requestAccess() {
+    // Called by the Settings toggle and by a button press. Marks the prompt as shown, so a press that comes before the
+    // permission is granted does not bring up a second one right after the first. stillWanted: whether the setting is on,
+    // asked again when tccutil ended: turned off, or the permission granted, in the meantime, no prompt comes up
+    static func requestAccess(stillWanted: @escaping @MainActor () -> Bool) {
         guard !canPostKeys else {
+            askedSinceTrusted = false
             rememberTrustedBuild()
             return
         }
@@ -278,7 +281,7 @@ enum MediaKeys {
                     BBLogMessage(status == 0
                         ? "Accessibility: no permission on a new build, cleared this app's old entry and asking again"
                         : "Accessibility: no permission on a new build, clearing this app's old entry failed (tccutil exit \(status)); asking again")
-                    showPrompt()
+                    promptAfterReset(stillWanted: stillWanted)
                 }
             }
             do {
@@ -288,9 +291,21 @@ enum MediaKeys {
                 DispatchQueue.main.async {
                     resetRunning = false
                     BBLogMessage("Accessibility: no permission on a new build, could not run tccutil (\(message)); asking again")
-                    showPrompt()
+                    promptAfterReset(stillWanted: stillWanted)
                 }
             }
+        }
+    }
+
+    private static func promptAfterReset(stillWanted: @MainActor () -> Bool) {
+        if canPostKeys {
+            askedSinceTrusted = false
+            rememberTrustedBuild()
+        } else if stillWanted() {
+            showPrompt()
+        } else {
+            askedSinceTrusted = false
+            BBLogMessage("Accessibility: media keys were turned off meanwhile, not asking")
         }
     }
 
@@ -299,7 +314,8 @@ enum MediaKeys {
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
-    static func handle(_ operation: UInt8, soundPlaying: Bool, asKeys: Bool, volume: VolumeSync?) {
+    // asKeys: the "Headphone buttons as media keys" setting
+    static func handle(_ operation: UInt8, soundPlaying: Bool, asKeys: @escaping @MainActor () -> Bool, volume: VolumeSync?) {
         let key: Int32, command: UInt32
         switch Int(operation) {
         case Int(AvrcpOperation.play.rawValue): key = keyPlay; command = 0
@@ -313,12 +329,12 @@ enum MediaKeys {
             BBLogMessage(String(format: "Headphone button 0x%02X not handled", operation))
             return
         }
-        if asKeys {
+        if asKeys() {
             guard canPostKeys else {
                 let ask = !askedSinceTrusted
                 BBLogMessage(String(format: "Headphone button 0x%02X not sent: media keys are on but Blue Bloom has no Accessibility permission%@",
                                     operation, ask ? " (asking for it)" : ""))
-                if ask { requestAccess() }
+                if ask { requestAccess(stillWanted: asKeys) }
                 return
             }
             askedSinceTrusted = false

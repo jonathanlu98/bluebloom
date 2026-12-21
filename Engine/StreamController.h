@@ -55,13 +55,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)braceFor:(double)seconds;
 @property (nonatomic, readonly) double headsetDelayMs;
 @property (nonatomic, readonly, nullable) NSUUID *deviceIdentifier;
+// NO without a session
+@property (nonatomic, readonly) BOOL offersHandsfree;
 
 // virtualDevice: YES fetches sound from the virtual device, NO captures the whole machine's sound with a process tap
 - (instancetype)initWithDevice:(IOBluetoothDevice *)device virtualDevice:(BOOL)virtualDevice;
-// Start waiting for the headphones to connect by themselves (LinkStatusStandby)
+// Start waiting for the headphones to connect by themselves (LinkStatusStandby). Ignored, as connectNow, while a stop is still
+// under way (until the completion of stopWithCompletion:)
 - (void)start;
 // Connect now, at the user's request: page the headphones and take them over (from macOS too, which forces a disconnect); starts the controller if needed.
-// Replaces a session that is waiting or connecting
+// Replaces a session that is waiting or connecting; while one is handing the headphones to macOS, connects as soon as it ended
 - (void)connectNow;
 // End the current session (close the stream, hand the headphones back to macOS), then call completion
 - (void)stopWithCompletion:(nullable dispatch_block_t)completion;

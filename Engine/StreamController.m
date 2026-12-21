@@ -72,12 +72,23 @@
 
 - (void)start {
     if (_running) return;
+    if ([self ignoredWhileStopping:@"Start"]) return;
     _running = YES;
     _outcome = LinkStatusStandby;
     [self launch];
 }
 
+// Stopped, but the session has not ended yet: a new one now would take over the generation, and the end of the old one, with
+// the completions of stopWithCompletion: waiting for it, would be dropped (the app could not quit). So the stop goes on; who
+// wants to connect again does so from its completion
+- (BOOL)ignoredWhileStopping:(NSString *)what {
+    if (_running || !_session) return NO;
+    BBLog(@"%@ ignored: still stopping", what);
+    return YES;
+}
+
 - (void)connectNow {
+    if ([self ignoredWhileStopping:@"Connect"]) return;
     _connectRequested = YES;
     _skipPassiveWarmupNext = NO;
     if (!_running) {
@@ -153,6 +164,12 @@
         return;
     }
     if (exitCode == SourceExitHandedToSystem) {
+        // Connect asked for while the headphones were being handed over (that takes up to 12 s): take them back
+        if (_connectRequested) {
+            BBLog(@"Headphones handed to macOS, but asked to connect meanwhile: taking them back");
+            [self launch];
+            return;
+        }
         BBLog(@"Headphones handed to macOS to connect, not reconnecting (re-enabled when settings change)");
         [self report:LinkStatusSystem rate:0 battery:-1];
         return;
@@ -269,14 +286,19 @@
     return _session.headsetDelayMs;
 }
 
+- (BOOL)offersHandsfree {
+    return _session.offersHandsfree;
+}
+
 - (NSUUID *)deviceIdentifier {
     return _session.deviceIdentifier;
 }
 
 - (BOOL)handToSystemWithReason:(NSString *)reason {
-    if (!_running || !_session) return NO;
+    // NO also when the session is ending already, maybe to connect again (connectNow): that request stays
+    if (!_running || ![_session handToSystemWithReason:reason]) return NO;
     _connectRequested = NO;
-    return [_session handToSystemWithReason:reason];
+    return YES;
 }
 
 - (void)stopWithCompletion:(dispatch_block_t)completion {

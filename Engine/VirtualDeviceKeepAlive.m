@@ -160,6 +160,13 @@ static void BeatGoneAtExit(void) {
 }
 
 + (BOOL)pausePlaybackAndWait {
+    BOOL silent = NO;
+    return [self pausePlaybackSilent:&silent];
+}
+
+// *silent: no sound goes into the device at the end, whatever the reason
++ (BOOL)pausePlaybackSilent:(BOOL *)silentNow {
+    *silentNow = YES;
     AudioObjectID device = DeviceObject();
     if (device == kAudioObjectUnknown || !RunningSomewhere(device)) return NO;
     int64_t cursor = 0;
@@ -186,13 +193,15 @@ static void BeatGoneAtExit(void) {
     } else {
         BBLog(@"Sound was playing into the Blue Bloom device: asked the Now Playing app to pause, still playing after %.0f ms (another program, or one that ignores the command)", waited);
     }
-    return sent;
+    *silentNow = silent;
+    return sent && silent;
 }
 
-+ (void)pausePlaybackReportingThen:(void (^)(BOOL sent))done {
++ (void)pausePlaybackReportingThen:(void (^)(BOOL paused, BOOL silent))done {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL sent = [self pausePlaybackAndWait];
-        dispatch_async(dispatch_get_main_queue(), ^{ done(sent); });
+        BOOL silent = NO;
+        BOOL paused = [self pausePlaybackSilent:&silent];
+        dispatch_async(dispatch_get_main_queue(), ^{ done(paused, silent); });
     });
 }
 

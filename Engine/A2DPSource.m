@@ -887,6 +887,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     return 0;
 }
 
+- (BOOL)offersHandsfree {
+    if (_gateway || _handsfreeChannel) return YES;
+    ClassicSession *session = _raceSessions.firstObject;
+    if (_address && session.ready && [session rfcommChannelForService:kBluetoothSDPUUID16ServiceClassHandsFree address:_address]) return YES;
+    return [self handsfreeChannelFromSDP] != 0;
+}
+
 // macOS connects HFP about 1 s after SDP completes (observed "Attempting to connect handsfree"); we request it as soon as
 // the link is up, right behind the signaling request (raceTick).
 // Between grabbing signaling and the media channel opening (configure, OPEN, open media channel): send no new HFP requests,

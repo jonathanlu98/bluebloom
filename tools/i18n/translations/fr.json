@@ -272,5 +272,11 @@
   "Experiments": "Expériences",
   "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "Pour étudier les coupures ; aucune de ces options n’a prouvé qu’elle les évite. Modifiez une seule option à la fois pour comparer. Masquer ne change pas les options ; cliquez sur la version dans À propos avec la touche Option enfoncée pour les afficher à nouveau.",
   "Experiments are now in Settings › Advanced": "Les expériences se trouvent maintenant dans Réglages › Avancé",
-  "Experiments are hidden": "Les expériences sont masquées"
+  "Experiments are hidden": "Les expériences sont masquées",
+  "%@ is in a call through macOS": "%@ est en appel via macOS",
+  "For players that ignore the headphone buttons. Needs the Accessibility permission; a press wakes a sleeping display.": "Pour les lecteurs qui ignorent les boutons du casque. Nécessite l’autorisation Accessibilité ; un appui réveille un écran en veille.",
+  "Headphone buttons as media keys": "Boutons du casque comme touches multimédia",
+  "In a call through macOS": "En appel via macOS",
+  "Use the headphones for calls": "Utiliser le casque pour les appels",
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Tant qu’une app utilise un micro, Blue Bloom confie le casque à macOS pour que l’appel utilise son micro, puis le reprend 5 s après l’appel."
 }

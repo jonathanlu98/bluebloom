@@ -44,6 +44,7 @@ enum Diagnostics {
         lines.append("bitrate tiers: \(tiers.isEmpty ? "defaults" : tiers.sorted().joined(separator: ", "))")
         lines.append("AAC: \(settings.aacBitrate > 0 ? "\(settings.aacBitrate) bps" : "default bitrate") \(settings.aacVBR ? "VBR" : "CBR"), adaptive \(settings.aacAdaptive); SBC: XQ \(settings.sbcXQ), adaptive \(settings.sbcAdaptive)")
         lines.append("volume sync: \(settings.volumeSync), switch output automatically: \(settings.autoSwitchOutput), menu bar: \(settings.menuBarStyle.rawValue)")
+        lines.append("buttonsAsMediaKeys: \(settings.buttonsAsMediaKeys), handOverForCalls: \(settings.handOverForCalls)")
 
         // Switches that are not in the regular settings: experiments (BBExperiments) and bracing turned off for a comparison
         lines.append("experiments: \(BBExperiments.shared.summary)\(UserDefaults.standard.object(forKey: "BraceOnUserReturn") as? Bool == false ? "; bracing on user return off" : "")")
@@ -64,7 +65,7 @@ enum Diagnostics {
         }
 
         section("Connection")
-        lines.append("status: \(AppModel.statusName(model.status))")
+        lines.append("status: \(AppModel.statusName(model.status)), inCallHandover: \(model.inCallHandover)")
         if let configuration = model.configuration {
             lines.append("stream: \(configuration.codec.rawValue), \(Int(configuration.sampleRate)) Hz, \(configuration.bitsPerSample)-bit, nominal \(Int(configuration.nominalKbps)) kbps, recent \(Int(model.liveKbps)) kbps")
         }

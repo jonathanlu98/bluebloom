@@ -1,6 +1,7 @@
 load("@rules_apple//apple:macos.bzl", "macos_application")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
+load("@rules_swift//swift:swift_test.bzl", "swift_test")
 
 # Small Objective-C helpers used by the UI layer: headphone volume sync, reading the format of Apple Music's current track
 objc_library(
@@ -87,6 +88,22 @@ swift_library(
         ":Support",
         "//Engine",
     ],
+)
+
+# Call handover pieces that need no headphones: the microphone watcher (also on the real Core Audio, without opening a device)
+# and the default devices around a call. Compiles those two files directly: AppLib is optimized without testing enabled.
+# bazel test //App:calls_test
+swift_test(
+    name = "calls_test",
+    size = "small",
+    srcs = [
+        "Sources/Services/AudioOutput.swift",
+        "Sources/Services/MicrophoneWatcher.swift",
+        "Tests/CallsTest.swift",
+    ],
+    copts = ["-swift-version", "5"],
+    discover_tests = False,
+    deps = ["//Engine"],
 )
 
 # BBSourceCommit (the commit the build came from) and BBBuildKind (release or local) in Info.plist (tools/workspace-status.sh). stamp = 1 reads

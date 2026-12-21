@@ -127,3 +127,19 @@ cc_test(
     tags = ["exclusive"],
     deps = [":streamer_pacing_lib"],
 )
+
+# StreamController state machine test: Connect, stop and hand over to macOS while a session is still closing, on A2DPSource
+# objects that never start (no Bluetooth). bazel test //tools/codectest:stream_controller
+objc_library(
+    name = "stream_controller_lib",
+    testonly = True,
+    srcs = ["stream_controller.m"],
+    linkopts = ["-ObjC"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "stream_controller",
+    size = "small",
+    deps = [":stream_controller_lib"],
+)

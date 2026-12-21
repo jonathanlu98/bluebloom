@@ -272,5 +272,11 @@
   "Experiments": "실험 기능",
   "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "끊김을 조사하기 위한 것으로, 끊김을 막는 효과가 입증된 항목은 없습니다. 비교할 때는 한 번에 하나씩만 변경하세요. 가려도 스위치 상태는 그대로이며, ‘정보’의 버전을 Option 키를 누른 채 클릭하면 다시 표시됩니다.",
   "Experiments are now in Settings › Advanced": "실험 기능이 이제 ‘설정 › 고급’에 표시됩니다",
-  "Experiments are hidden": "실험 기능을 가렸습니다"
+  "Experiments are hidden": "실험 기능을 가렸습니다",
+  "%@ is in a call through macOS": "%@에서 macOS를 통해 통화 중",
+  "For players that ignore the headphone buttons. Needs the Accessibility permission; a press wakes a sleeping display.": "헤드폰 버튼을 무시하는 플레이어용입니다. 손쉬운 사용 권한이 필요하며, 누르면 잠자기 중인 디스플레이가 켜집니다.",
+  "Headphone buttons as media keys": "헤드폰 버튼을 미디어 키로 사용",
+  "In a call through macOS": "macOS를 통해 통화 중",
+  "Use the headphones for calls": "통화에 헤드폰 사용",
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "앱이 마이크를 사용하는 동안 Blue Bloom이 헤드폰을 macOS에 넘겨 통화에서 헤드폰 마이크를 쓸 수 있게 하고, 통화가 끝나고 5초 후에 다시 가져옵니다."
 }

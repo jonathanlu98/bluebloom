@@ -272,5 +272,11 @@
   "Experiments": "実験的機能",
   "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": "音切れの調査用です。音切れを防ぐ効果が確認されたものはありません。比較するときは一度に 1 つだけ変更してください。隠してもスイッチの状態は変わりません。再表示するには「情報」のバージョンを Option キーを押しながらクリックします。",
   "Experiments are now in Settings › Advanced": "実験的機能を「設定 › 詳細」に表示しました",
-  "Experiments are hidden": "実験的機能を隠しました"
+  "Experiments are hidden": "実験的機能を隠しました",
+  "%@ is in a call through macOS": "%@ は macOS 経由で通話中",
+  "For players that ignore the headphone buttons. Needs the Accessibility permission; a press wakes a sleeping display.": "ヘッドフォンのボタンに反応しないプレーヤー向けです。アクセシビリティの許可が必要で、押すとスリープ中のディスプレイが点灯します。",
+  "Headphone buttons as media keys": "ヘッドフォンのボタンをメディアキーとして使う",
+  "In a call through macOS": "macOS 経由で通話中",
+  "Use the headphones for calls": "通話にヘッドフォンを使う",
+  "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "アプリがマイクを使用している間、Blue Bloom はヘッドフォンを macOS に渡し、通話でヘッドフォンのマイクを使えるようにします。通話終了の 5 秒後に再び引き継ぎます。"
 }

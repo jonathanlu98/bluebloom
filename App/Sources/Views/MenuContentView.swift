@@ -280,7 +280,7 @@ struct NowPlayingCard: View {
                         .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
                         .help(Text(verbatim: model.activeDevice?.name ?? ""))
                     HStack(spacing: 5) {
-                        StatusDot(color: statusColor, pulsing: model.status == .connecting || model.status == .waitingHeadset)
+                        StatusDot(color: statusColor, pulsing: !model.inCallHandover && (model.status == .connecting || model.status == .waitingHeadset))
                         Text(statusText).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .help(Text(verbatim: statusHelp))
@@ -480,6 +480,7 @@ struct NowPlayingCard: View {
 
     // When it can't connect, explain why and what to do
     private var connectionHint: LocalizedStringKey? {
+        if model.inCallHandover { return nil }
         switch model.status {
         // No answer to paging: powered off, or single-connection headphones currently connected to a phone (same when multipoint is full)
         case .waitingHeadset:
@@ -496,6 +497,8 @@ struct NowPlayingCard: View {
     }
 
     private var statusColor: Color {
+        // As connected through macOS, also while the session that hands them over still closes
+        if model.inCallHandover { return .blue }
         switch model.status {
         case .streaming: return .green
         case .idle: return .mint
@@ -527,14 +530,15 @@ struct BitrateFigure: View {
     }
 }
 
-// Connect (or Retry Now after a failed attempt): Blue Bloom never connects or retries on its own
+// Connect (or Retry Now after a failed attempt): Blue Bloom never connects or retries on its own. During a call handover nothing
+// failed: Connect takes the headphones back
 struct ConnectRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(spacing: 8) {
             Spacer()
-            if model.status == .standby {
+            if model.status == .standby || model.inCallHandover {
                 Button("Connect") { model.connectNow() }
                     .controlSize(.small)
             } else {
