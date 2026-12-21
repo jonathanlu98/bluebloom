@@ -74,6 +74,12 @@ static NSString *const kPredicate = @"process == \"Music\" AND ((category == \"P
     });
 }
 
+// A pipe whose writer is gone stays readable (end of file), so a handler left on it is called over and over and takes a whole
+// core for as long as the handle lives: take it off whenever the process ends
+static void StopReading(NSTask *task) {
+    ((NSPipe *)task.standardOutput).fileHandleForReading.readabilityHandler = nil;
+}
+
 - (void)launch {
     if (!_running) return;
     _pending = [NSMutableData data];
@@ -86,14 +92,20 @@ static NSString *const kPredicate = @"process == \"Music\" AND ((category == \"P
     __weak typeof(self) weakSelf = self;
     pipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
         NSData *data = handle.availableData;
+        if (data.length == 0) {  // end of file
+            handle.readabilityHandler = nil;
+            return;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf received:data]; });
     };
     task.terminationHandler = ^(NSTask *finished) {
+        StopReading(finished);
         // If the log process exits unexpectedly, restart it after a few seconds
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [weakSelf launch]; });
     };
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) {
+        StopReading(task);
         BBLog(@"Cannot read the Apple Music log: %@", error.localizedDescription);
         return;
     }
@@ -178,6 +190,7 @@ static NSString *const kPredicate = @"process == \"Music\" AND ((category == \"P
 - (void)stop {
     _running = NO;
     _task.terminationHandler = nil;
+    StopReading(_task);
     [_task terminate];
     _task = nil;
 }
