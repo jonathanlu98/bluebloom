@@ -6,6 +6,7 @@
 #import "BBExperiments.h"
 #import "BBLog.h"
 #import "A2DPProtocol.h"
+#import "AVDTPSignaling.h"
 #import "ClassicXPC.h"
 #import "Coexistence.h"
 #import "MediaStreamer.h"
@@ -138,34 +139,6 @@ static NSString *MessageTypeName(uint8_t type) {
         case kMsgAccept: return @"accept";
         default: return @"reject";
     }
-}
-
-// The channel socket bluetoothd hands over is SOCK_STREAM (observed), so back-to-back signals may arrive in a single read;
-// cut out the length of the first one from the signal format. Lengths follow the fixed format of each AVDTP signal (structs
-// such as seid_req / delay_req / stream_rej / conf_rej in BlueZ avdtp.c); variable-length messages run to the end
-static size_t AVDTPMessageLength(const uint8_t *bytes, size_t available) {
-    if (available < 2 || ((bytes[0] >> 2) & 0x03) != kPktSingle) return available;
-    uint8_t messageType = bytes[0] & 0x03;
-    uint8_t signal = bytes[1] & 0x3F;
-    size_t length = available;
-    switch (messageType) {
-        case kMsgCommand:
-            if (signal == kSigDiscover) length = 2;
-            else if (signal == kSigDelayReport) length = 5;
-            else if (signal != kSigSetConfiguration && signal != kSigReconfigure && signal != kSigSecurityControl) length = 3;
-            break;
-        case kMsgAccept:
-            if (signal != kSigDiscover && signal != kSigGetCapabilities && signal != kSigGetAllCapabilities &&
-                signal != kSigGetConfiguration && signal != kSigSecurityControl) length = 2;
-            break;
-        case kMsgReject:
-            length = (signal == kSigSetConfiguration || signal == kSigReconfigure || signal == kSigStart || signal == kSigSuspend) ? 4 : 3;
-            break;
-        case kMsgGeneralReject:
-            length = 2;
-            break;
-    }
-    return MIN(length, available);
 }
 
 typedef NS_ENUM(NSInteger, SourceState) {
@@ -1437,7 +1410,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         case kPktSingle:
             if (length < 2) return;
             BBLog(@"← %@ %@  %@", SignalName(bytes[1] & 0x3F), MessageTypeName(messageType), BBHex(bytes, length));
-            [self handleSignal:bytes[1] & 0x3F label:label messageType:messageType payload:bytes + 2 length:length - 2];
+            [self handleSignal:bytes[1] & 0x3F label:label messageType:messageType payload:bytes + 2 length:length - 2
+                      packet:bytes packetLength:length];
             break;
         case kPktStart:
             if (length < 3) return;
@@ -1454,37 +1428,63 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             if (packetType == kPktEnd && _fragment) {
                 NSData *whole = _fragment;
                 _fragment = nil;
-                [self handleSignal:_fragmentSignal label:_fragmentLabel messageType:_fragmentMessageType payload:whole.bytes length:whole.length];
+                [self handleSignal:_fragmentSignal label:_fragmentLabel messageType:_fragmentMessageType payload:whole.bytes length:whole.length
+                          packet:bytes packetLength:length];
             }
             break;
     }
 }
 
-- (void)handleSignal:(uint8_t)signal label:(uint8_t)label messageType:(uint8_t)messageType payload:(const uint8_t *)payload length:(size_t)length {
-    if (messageType == kMsgCommand) {
-        [self handleCommand:signal label:label payload:payload length:length];
-        return;
-    }
-    // A response must match both the command's label and its signal (observed: WH-1000XM4 answers OPEN with a reject carrying
-    // signal ID DISCOVER first, then the OPEN reject)
-    if (!_pendingReply || label != _pendingLabel || (messageType != kMsgGeneralReject && signal != _pendingSignal)) {
-        BBLog(@"  Ignoring unmatched response (label %u)", label);
-        return;
+// packet: the bytes as received, for the log (the last fragment of a fragmented signal)
+- (void)handleSignal:(uint8_t)signal label:(uint8_t)label messageType:(uint8_t)messageType payload:(const uint8_t *)payload length:(size_t)length
+              packet:(const uint8_t *)packet packetLength:(size_t)packetLength {
+    AVDTPSignalKind kind = AVDTPClassifySignal(messageType, label, signal, _pendingReply != nil, _pendingLabel, _pendingSignal);
+    switch (kind) {
+        case AVDTPSignalKindCommand:
+            [self handleCommand:signal label:label payload:payload length:length];
+            return;
+        case AVDTPSignalKindUnmatchedResponse:
+            BBLog(@"  Ignoring unmatched response (label %u)", label);
+            return;
+        case AVDTPSignalKindMalformedGetAllCapabilitiesReject:
+            // Not answered: the reply below sends GET_CAPABILITIES instead, and what the peer still sends for this label is ignored
+            BBLog(@"  Malformed reject of GET_ALL_CAPABILITIES (0x0C): %@ (label %u, message type %u %@, signal ID 0x00), falling back to GET_CAPABILITIES (0x02)",
+                BBHex(packet, packetLength), label, messageType, MessageTypeName(messageType));
+            messageType = kMsgReject;
+            break;
+        case AVDTPSignalKindReject:
+        case AVDTPSignalKindGeneralReject:
+            BBLog(@"  %@ got %@, error info: %@", SignalName(_pendingSignal), MessageTypeName(messageType), length ? BBHex(payload, length) : @"none");
+            break;
+        case AVDTPSignalKindAccept:
+            break;
     }
     ReplyBlock reply = _pendingReply;
     _pendingReply = nil;
-    if (messageType != kMsgAccept) {
-        BBLog(@"  %@ got %@, error info: %@", SignalName(_pendingSignal), MessageTypeName(messageType), length ? BBHex(payload, length) : @"none");
-    }
     reply(messageType, payload, length);
 }
 
 #pragma mark Answering the headphones as ACP
 
+// How far our own setup is, for the log when the headphones start theirs
+- (NSString *)setupStage {
+    NSString *stage;
+    if (_state >= SourceStateStreaming) stage = @"streaming";
+    else if (_state >= SourceStateMediaReady) stage = @"media channel open";
+    else if (_state >= SourceStateOpeningMedia) stage = @"opening the media channel";
+    else if (_state >= SourceStateConfigured) stage = @"configured";
+    else if (_remoteCodecs) stage = @"capabilities known, not configured";
+    else if (_endpoints.count) stage = @"querying capabilities";
+    else stage = @"discovering endpoints";
+    if (!_pendingReply) return stage;
+    return [stage stringByAppendingFormat:@", awaiting the response to %@ (label %u)", SignalName(_pendingSignal), _pendingLabel];
+}
+
 - (void)handleCommand:(uint8_t)signal label:(uint8_t)label payload:(const uint8_t *)payload length:(size_t)length {
     uint8_t seid = length ? payload[0] >> 2 : 0;
     switch (signal) {
         case kSigDiscover: {
+            BBLog(@"  Headphones sent DISCOVER; our stage: %@", [self setupStage]);
             uint8_t sep[2] = {
                 (uint8_t)(kLocalSeid << 2 | (_state >= SourceStateConfigured) << 1),
                 (uint8_t)(kMediaAudio << 4 | kSepSource << 3),
@@ -1581,6 +1581,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         case kSigReconfigure: {
             // We always configure the headphones as INT and do not accept configuration the other way; reject format is
             // [service category, error code]
+            BBLog(@"  Refusing the headphones' %@ with BAD_STATE (0x31); our stage: %@", SignalName(signal), [self setupStage]);
             uint8_t reject[2] = { kCatMediaCodec, kErrBadState };
             [self respond:signal label:label messageType:kMsgReject payload:reject length:sizeof(reject)];
             break;
@@ -1643,8 +1644,19 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
                 endpoint.mediaType == kMediaAudio ? @"audio" : [NSString stringWithFormat:@"media type %u", endpoint.mediaType],
                 endpoint.sepType == kSepSink ? @"Sink" : @"Source", endpoint.inUse ? @", in use" : @"");
         }
+        [self chooseCapabilityCommand];
         [self queryCapabilitiesAtIndex:0];
     }];
+}
+
+// GET_ALL_CAPABILITIES came with AVDTP 1.3, and older headphones may not refuse it properly (Ruark MR1, GitHub issue #19): when
+// the cached SDP record names an older version, do not send it at all
+- (void)chooseCapabilityCommand {
+    uint16_t version = AVDTPCachedSinkVersion(_device);
+    _useGetAllCapabilities = !AVDTPVersionPrefersGetCapabilities(version);
+    NSString *command = _useGetAllCapabilities ? @"GET_ALL_CAPABILITIES (0x0C)" : @"GET_CAPABILITIES (0x02)";
+    if (version) BBLog(@"AVDTP version in the cached Audio Sink (0x110B) SDP record: 0x%04X, using %@", version, command);
+    else BBLog(@"AVDTP version in the cached Audio Sink (0x110B) SDP record: not cached, defaulting to %@", command);
 }
 
 - (void)queryCapabilitiesAtIndex:(NSUInteger)index {
@@ -1670,6 +1682,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             }
             return;
         }
+        BBLog(@"  SEID %u raw capabilities (%zu B): %@", endpoint.seid, length, BBHex(payload, length));
         [self parseCapabilities:payload length:length endpoint:endpoint];
         [self queryCapabilitiesAtIndex:index + 1];
     }];
