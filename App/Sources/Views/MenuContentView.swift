@@ -76,6 +76,7 @@ extension AppModel {
         if driverState != .current { return String(localized: "Finish setup to start") }
         guard let device = activeDevice else { return String(localized: "Choose your headphones below") }
         let name = device.name
+        if inCallHandover { return String(localized: "\(name) is in a call through macOS") }
         switch status {
         case .streaming:
             let codec = Format.codecName(configuration?.codec)
@@ -463,6 +464,7 @@ struct NowPlayingCard: View {
     }
 
     private var statusText: String {
+        if model.inCallHandover { return String(localized: "In a call through macOS") }
         switch model.status {
         case .streaming: return String(localized: "Streaming")
         case .idle: return String(localized: "Connected · paused while silent")

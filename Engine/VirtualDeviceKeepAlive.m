@@ -189,6 +189,13 @@ static void BeatGoneAtExit(void) {
     return sent;
 }
 
++ (void)pausePlaybackReportingThen:(void (^)(BOOL sent))done {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL sent = [self pausePlaybackAndWait];
+        dispatch_async(dispatch_get_main_queue(), ^{ done(sent); });
+    });
+}
+
 + (void)pausePlaybackThen:(void (^)(void))done {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [self pausePlaybackAndWait];

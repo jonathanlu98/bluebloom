@@ -168,11 +168,14 @@ final class AppModel {
     @ObservationIgnored private var lastDropoutLog = Date.distantPast
     @ObservationIgnored private var stopping = false
     @ObservationIgnored private var startAfterStop = false
-    // Calls (2026-12-10): the headphones were handed to macOS because a program uses a microphone
+    // Calls (2026-12-10, reworked after the review of PR #17, 2026-12-14): the headphones were handed to macOS because another
+    // program records from a microphone. Observed: the menu shows it
+    private var callHandover: CallHandover?
     @ObservationIgnored private let microphoneWatcher = MicrophoneWatcher()
-    @ObservationIgnored private var handedOverForCall = false
-    // Sound was streaming when the call took the headphones (Blue Bloom paused the player): play again once they are back
-    @ObservationIgnored private var resumeAfterCall = false
+    // After a call: play again once the stream is back, only if Blue Bloom paused the player for the call, and only until then
+    @ObservationIgnored private var resumeAfterCallUntil: Date?
+    // The user took the headphones back while the call still runs: no new handover until the microphone is unused
+    @ObservationIgnored private var keepDuringThisCall = false
     @ObservationIgnored private var callCheck: DispatchWorkItem?
     @ObservationIgnored private var connectAfterStop = false
     @ObservationIgnored private var streamSecondsAccumulator = 0
@@ -189,7 +192,7 @@ final class AppModel {
         BBLogMessage("Blue Bloom \(Self.versionDescription) started on macOS \(Self.osVersion) (\(Self.osBuild)), \(Self.macModel)")
         MediaKeys.noteLaunch()
         microphoneWatcher.changeHandler = { [weak self] inUse in self?.microphoneChanged(inUse) }
-        microphoneWatcher.start()
+        if settings.handOverForCalls { microphoneWatcher.start() }
         // The driver publishes the virtual device only while Blue Bloom runs (GitHub issue #3); it appears shortly after the first
         // beat, and refreshSystemState starts the controller then
         VirtualDeviceKeepAlive.start()
@@ -335,8 +338,8 @@ final class AppModel {
     func startController(connect: Bool = false) {
         // Demo/snapshot mode never touches real Bluetooth
         guard !Snapshot.isActive else { return }
-        // Calls: while a call has the headphones, nothing takes them back (microphoneChanged does, after the call)
-        if handedOverForCall {
+        // Calls: while a call has the headphones, nothing takes them back (endCallHandover does, after the call or for the user)
+        if callHandover != nil {
             BBLogMessage("Call in progress: leaving the headphones to macOS for now")
             return
         }
@@ -462,10 +465,20 @@ final class AppModel {
         self.status = status
         // Leaving streaming (idle suspend, reconnecting, stopped): a new stream starts without the old stutter
         if previous == .streaming, status != .streaming { resetCoexistenceStutter() }
-        // Calls: back from a call with the stream open (output switched to Blue Bloom just below): play again
-        if resumeAfterCall, !handedOverForCall, status == .streaming || status == .idle {
-            resumeAfterCall = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { MediaKeys.resumeAfterCall() }
+        let connected = status == .streaming || status == .idle
+        // Calls: back from a call with the stream open (output switched to Blue Bloom just below): play again, if Blue Bloom
+        // paused the player for the call and taking the headphones back did not take too long (they were off, out of range)
+        if let until = resumeAfterCallUntil, callHandover == nil, connected {
+            resumeAfterCallUntil = nil
+            if Date() < until {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { MediaKeys.resumeAfterCall() }
+            } else {
+                BBLogMessage("Call: the headphones came back too late to resume playback")
+            }
+        }
+        // Calls: the stream came up while another program already records (a call that started while connecting)
+        if connected, previous != .streaming, previous != .idle, callHandover == nil, microphoneWatcher.inUse {
+            microphoneChanged(true)
         }
         sampleRate = rate
         // -1 when the engine has no battery level (HFP not held by Blue Bloom, session reconnecting); the UI then uses the one recorded by the system
@@ -507,11 +520,15 @@ final class AppModel {
 
     // Connect / Retry: the user asks to connect the current headphones now
     func connectNow() {
+        endCallHandover(reason: "Connect chosen")
         if let controller { controller.connectNow() } else { startController(connect: true) }
     }
 
-    // Nothing is connecting: offer to connect (after a failed attempt, to retry)
-    var canConnect: Bool { [.standby, .waitingHeadset, .busy, .failed].contains(status) }
+    // Nothing is connecting: offer to connect (after a failed attempt, to retry; during a call handover, to take them back)
+    var canConnect: Bool { [.standby, .waitingHeadset, .busy, .failed].contains(status) || callHandover != nil }
+
+    // The headphones are macOS's for a call (shown in the menu)
+    var inCallHandover: Bool { callHandover != nil }
 
     // Every second: bitrate graph, session info, system state
     private func tick() {
@@ -698,6 +715,13 @@ final class AppModel {
     // when disconnected for more than 3 s (headphones off, out of range) or handed to macOS, restore the previous output so there is still sound
     private func updateOutputRouting(previous: LinkStatus? = nil) {
         guard settings.autoSwitchOutput else { return }
+        // Calls: the headphones are macOS's for the call and their devices become the defaults; restoring the output 3 s after
+        // the session ended would send sound to the speakers in the middle of the handover (review of PR #17). The defaults
+        // from before the call are put back when it ends (endCallHandover)
+        if callHandover != nil {
+            linkDownSince = nil
+            return
+        }
         let connected = status == .streaming || status == .idle
         if connected {
             linkDownSince = nil
@@ -753,59 +777,86 @@ final class AppModel {
 
     // MARK: User actions
 
-    // MARK: Calls (2026-12-10)
+    // MARK: Calls (2026-12-10; reworked after the review of PR #17, 2026-12-14)
 
-    // A program started or stopped using a microphone. Started (still after 0.5 s) while Blue Bloom holds the headphones:
-    // hand them to macOS, so the call can use their microphone and the call channel (HFP). Stopped for 5 s after that: take
-    // them back. The delays keep a short use (a sound check, dictation of one word) or a gap in the call from switching
+    // "Use the headphones for calls" turned on or off. The microphone is watched only while it is on; turned off during a
+    // handover, the headphones are taken back now
+    func setHandOverForCalls(_ enabled: Bool) {
+        settings.handOverForCalls = enabled
+        if enabled {
+            microphoneWatcher.start()
+            return
+        }
+        microphoneWatcher.stop()
+        callCheck?.cancel()
+        callCheck = nil
+        endCallHandover(reason: "the setting was turned off", connect: true)
+        keepDuringThisCall = false
+    }
+
+    // Another program started or stopped recording. Started (still after 0.5 s) while Blue Bloom holds the headphones: hand them
+    // to macOS, so the call gets their microphone and the call channel (HFP). Stopped for 5 s after that: take them back. The
+    // delays keep a short use (a sound check, one dictated word) or a gap in the call from switching
     func microphoneChanged(_ inUse: Bool) {
         if inUse {
             let apps = microphoneWatcher.inputApps
-            BBLogMessage("Microphone in use: \(microphoneWatcher.runningInputs.joined(separator: ", "))\(apps.isEmpty ? "" : " by \(apps.joined(separator: ", "))")")
+            BBLogMessage("Microphone in use\(apps.isEmpty ? "" : " by \(apps.joined(separator: ", "))")")
         } else {
             BBLogMessage("Microphone no longer in use")
+            keepDuringThisCall = false
         }
         callCheck?.cancel()
         let check = DispatchWorkItem { [weak self] in
             guard let self, self.microphoneWatcher.inUse == inUse else { return }
-            if inUse { self.handOverForCall() } else { self.takeBackAfterCall() }
+            if inUse {
+                self.handOverForCall()
+            } else {
+                self.endCallHandover(reason: "microphone unused for 5 s", connect: true, resume: true)
+            }
         }
         callCheck = check
         DispatchQueue.main.asyncAfter(deadline: .now() + (inUse ? 0.5 : 5), execute: check)
     }
 
     private func handOverForCall() {
-        guard settings.handOverForCalls, settings.enabled, !handedOverForCall, controller != nil,
-              status == .streaming || status == .idle || status == .connecting else { return }
-        resumeAfterCall = status == .streaming
-        BBLogMessage("Call: handing the headphones to macOS while the microphone is in use\(resumeAfterCall ? " (music playing: resumed after the call)" : "")")
-        handedOverForCall = true
-        guard let address = settings.activeDevice else { return stopController() }
-        stopController { [weak self] in self?.reconnectForCall(address: address) }
-    }
-
-    // After Blue Bloom lets go, macOS does not open its own audio channels on the link that is already up (observed
-    // 2026-12-10: only "HID ACL" left). Drop the link and bring it up again from macOS's side, so bluetoothd connects A2DP,
-    // HFP and AVRCP as for any connection; then make the headphones the default input and output for the call
-    private func reconnectForCall(address: String) {
-        guard handedOverForCall, let device = IOBluetoothDevice(addressString: address) else { return }
-        let closed = device.closeConnection()
-        BBLogMessage("Call: dropped the link to the headphones (\(closed == kIOReturnSuccess ? "ok" : String(format: "0x%08X", closed))), reconnecting them for macOS")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self, self.handedOverForCall else { return }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let opened = device.openConnection()
-                DispatchQueue.main.async {
-                    BBLogMessage("Call: reconnecting the headphones: \(opened == kIOReturnSuccess ? "link up" : String(format: "0x%08X", opened))")
-                    self.waitForHeadphonesAudio(address: address, tries: 0)
-                }
+        guard settings.handOverForCalls, settings.enabled, callHandover == nil, !keepDuringThisCall, let controller,
+              status == .streaming || status == .idle, let address = settings.activeDevice else { return }
+        guard Self.offersHandsfree(address) else {
+            BBLogMessage("Call: the headphones do not offer the hands-free profile (HFP), so macOS could not use their microphone either; keeping them")
+            return
+        }
+        // The default devices from before the call, put back after it: macOS or the call app may move them to the headphones
+        callHandover = CallHandover(address: address,
+                                    previousInputUID: AudioOutput.defaultInput.flatMap(AudioOutput.uid(of:)),
+                                    previousOutputUID: AudioOutput.defaultOutput.flatMap(AudioOutput.uid(of:)))
+        BBLogMessage("Call: handing the headphones to macOS while the microphone is in use")
+        // Pause first, as when Blue Bloom is turned off: otherwise the music goes on and mixes into the call once the headphones
+        // are macOS's. Only a pause Blue Bloom sent is resumed after the call
+        pausePlaybackReporting { [weak self] paused in
+            guard let self, self.callHandover?.address == address, self.controller === controller else { return }
+            self.callHandover?.resumeMusic = paused
+            // The session drops the link and asks bluetoothd for an ordinary connection, which brings up A2DP, HFP and AVRCP
+            // for macOS (A2DPSource's hand-back path); the controller then waits in LinkStatusSystem until taken back
+            if controller.handToSystem(withReason: "a call needs the headphones' microphone") {
+                self.waitForHeadphonesAudio(address: address, tries: 0)
+            } else {
+                BBLogMessage("Call: no session holds the headphones right now, keeping them")
+                self.callHandover = nil
+                if paused { MediaKeys.resumeAfterCall() }
             }
         }
     }
 
-    // Every 0.25 s for up to 15 s: once macOS publishes the headphones' devices, make them the defaults for the call
+    // Whether the headphones offer the hands-free profile (0x111E) in the service records macOS keeps for them
+    private static func offersHandsfree(_ address: String) -> Bool {
+        guard let device = IOBluetoothDevice(addressString: address) else { return false }
+        return device.getServiceRecord(for: IOBluetoothSDPUUID(uuid16: BluetoothSDPUUID16(0x111E))) != nil
+    }
+
+    // Every 0.25 s for up to 20 s: once macOS publishes the headphones' devices, make them the default output and input, so a
+    // call app that follows the system setting moves to the headphones
     private func waitForHeadphonesAudio(address: String, tries: Int) {
-        guard handedOverForCall else { return }
+        guard callHandover?.address == address else { return }
         let output = AudioOutput.headphonesDevice(address: address, input: false)
         let input = AudioOutput.headphonesDevice(address: address, input: true)
         if let output, let input {
@@ -813,26 +864,58 @@ final class AppModel {
             BBLogMessage("Call: macOS has the headphones' audio after \(Double(tries) * 0.25) s; default output \(outOK ? "set" : "not set"), input \(inOK ? "set" : "not set")")
             return
         }
-        guard tries < 60 else {
-            BBLogMessage("Call: macOS did not publish the headphones' audio within 15 s (output \(output != nil), input \(input != nil))")
+        guard tries < 80 else {
+            BBLogMessage("Call: macOS did not publish the headphones' audio within 20 s (output \(output != nil), input \(input != nil))")
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.waitForHeadphonesAudio(address: address, tries: tries + 1) }
     }
 
-    private func takeBackAfterCall() {
-        guard handedOverForCall else { return }
-        handedOverForCall = false
-        guard settings.enabled else { return }
-        BBLogMessage("Call over (microphone unused for 5 s): taking the headphones back")
-        startController(connect: true)
+    // A call handover ends: after the call, or because the user acted (connect, headphones chosen, mode changed, the setting
+    // turned off, Blue Bloom turned off or on). Nothing when there is none.
+    // restoreDefaults: put back the default input and output from before the call, while they still exist; otherwise the next
+    // session's hands-free guard would only find the headphones' devices and fall back to the built-in ones.
+    // connect: take the headphones back now (callers that connect or restart on their own leave it false).
+    // resume: after the call, play again if Blue Bloom paused the player for it, for 30 s at most; a take-back that only
+    // succeeds later (headphones off, out of range) does not start the music out of the blue
+    private func endCallHandover(reason: String, restoreDefaults: Bool = true, connect: Bool = false, resume: Bool = false) {
+        guard let handover = callHandover else { return }
+        callHandover = nil
+        callCheck?.cancel()
+        callCheck = nil
+        // Taken back by hand while the call still runs: don't hand them over again for this call
+        keepDuringThisCall = microphoneWatcher.inUse
+        BBLogMessage("Call handover over (\(reason))\(connect ? ", taking the headphones back" : "")")
+        if restoreDefaults {
+            restoreDefault(uid: handover.previousInputUID, input: true)
+            restoreDefault(uid: handover.previousOutputUID, input: false)
+        }
+        resumeAfterCallUntil = resume && handover.resumeMusic ? Date().addingTimeInterval(30) : nil
+        guard connect, settings.enabled else { return }
+        if let controller { controller.connectNow() } else { startController(connect: true) }
+    }
+
+    private func restoreDefault(uid: String?, input: Bool) {
+        guard let uid, let device = AudioOutput.device(uid: uid) else { return }
+        guard (input ? AudioOutput.defaultInput : AudioOutput.defaultOutput) != device else { return }
+        let ok = input ? AudioOutput.setDefaultInput(device) : AudioOutput.setDefaultOutput(device)
+        BBLogMessage("Call: default \(input ? "input" : "output") back to \(AudioOutput.name(of: device) ?? uid)\(ok ? "" : " failed")")
+    }
+
+    // pausePlayback, saying whether a pause was sent
+    private func pausePlaybackReporting(then next: @escaping (Bool) -> Void) {
+        guard AudioOutput.isBlueBloomDefault else {
+            next(false)
+            return
+        }
+        VirtualDeviceKeepAlive.pausePlaybackReporting(then: next)
     }
 
     func setEnabled(_ enabled: Bool) {
-        // Turned off or on by hand: a call handover in progress no longer applies
-        handedOverForCall = false
-        resumeAfterCall = false
-        callCheck?.cancel()
+        // Turned off or on by hand: a call handover in progress no longer applies; turned off, the headphones stay with macOS
+        // and the call keeps its devices
+        endCallHandover(reason: enabled ? "Blue Bloom turned on" : "Blue Bloom turned off", restoreDefaults: false)
+        resumeAfterCallUntil = nil
         settings.enabled = enabled
         if enabled {
             startController()
@@ -846,9 +929,12 @@ final class AppModel {
     }
 
     func activate(_ device: BluetoothDevice) {
+        // During a call handover, choosing headphones takes over again: the current ones are connected below, others restart
+        let inCall = callHandover != nil
+        endCallHandover(reason: "headphones chosen")
         // Choosing the current headphones again connects them, if nothing is connecting yet
         if device.address == settings.activeDevice, controller != nil {
-            if canConnect { connectNow() }
+            if canConnect || inCall { connectNow() }
             return
         }
         settings.activeDevice = device.address
@@ -859,21 +945,25 @@ final class AppModel {
 
     func setMode(_ mode: DeviceMode, for address: String) {
         devices.setMode(mode, for: address)
-        if address == settings.activeDevice { restartController() }
+        guard address == settings.activeDevice else { return }
+        endCallHandover(reason: "mode changed")
+        restartController()
     }
 
     // Preferred codec: while streaming, don't disconnect the headphones; close the stream and reconfigure with the new codec
     func setPreferredCodec(_ codec: CodecID?, for address: String) {
         devices.setPreferredCodec(codec, for: address)
         guard address == settings.activeDevice else { return }
-        if status == .system { restartController() } else { controller?.updateOptions(codecOptions(for: address)) }
+        // During a call handover the next session reads the options when it takes the headphones back
+        if status == .system { if callHandover == nil { restartController() } } else { controller?.updateOptions(codecOptions(for: address)) }
     }
 
     // Codec settings changed: the streaming session reselects with the new options
     func codecSettingsChanged() {
         guard let address = settings.activeDevice else { return }
-        // No session after handing back to macOS: decide again with the new settings whether to take over
-        if status == .system { restartController() } else { controller?.updateOptions(codecOptions(for: address)) }
+        // No session after handing back to macOS: decide again with the new settings whether to take over (during a call
+        // handover, when the headphones are taken back)
+        if status == .system { if callHandover == nil { restartController() } } else { controller?.updateOptions(codecOptions(for: address)) }
     }
 
     func acceptNotice() {
@@ -1352,4 +1442,14 @@ final class AppModel {
         }
         if settings.sampleRateMode == .followSource { controller?.desiredSampleRate = rate }
     }
+}
+
+// A call handover in progress (AppModel, calls): what to put back afterwards
+struct CallHandover {
+    let address: String
+    // Default devices before the call (UIDs)
+    let previousInputUID: String?
+    let previousOutputUID: String?
+    // Blue Bloom paused the player for the call
+    var resumeMusic = false
 }

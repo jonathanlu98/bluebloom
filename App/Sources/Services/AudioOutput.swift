@@ -48,6 +48,10 @@ enum AudioOutput {
 
     static var defaultOutputName: String? { defaultOutput.flatMap(name(of:)) }
 
+    static var defaultInput: AudioObjectID? {
+        property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, AudioObjectID(kAudioObjectUnknown))
+    }
+
     // The device's current sample rate (Hz)
     static func nominalSampleRate(of device: AudioObjectID) -> Double? {
         property(device, kAudioDevicePropertyNominalSampleRate, Float64(0))
@@ -83,6 +87,7 @@ enum AudioOutput {
         return device(uid: "\(key):\(input ? "input" : "output")")
     }
 
+    @discardableResult
     static func setDefaultOutput(_ device: AudioObjectID) -> Bool {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                  mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)

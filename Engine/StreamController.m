@@ -273,6 +273,12 @@
     return _session.deviceIdentifier;
 }
 
+- (BOOL)handToSystemWithReason:(NSString *)reason {
+    if (!_running || !_session) return NO;
+    _connectRequested = NO;
+    return [_session handToSystemWithReason:reason];
+}
+
 - (void)stopWithCompletion:(dispatch_block_t)completion {
     _connectRequested = NO;
     _skipPassiveWarmupNext = NO;

@@ -65,6 +65,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)connectNow;
 // End the current session (close the stream, hand the headphones back to macOS), then call completion
 - (void)stopWithCompletion:(nullable dispatch_block_t)completion;
+// Hand the headphones to macOS for now (the app uses it while a call needs their microphone): the session drops the link and
+// asks bluetoothd to connect them as usual (A2DPSource handToSystemWithReason:), then the controller keeps running in
+// LinkStatusSystem and does not take them over again until connectNow. NO, doing nothing, when no session holds them
+- (BOOL)handToSystemWithReason:(NSString *)reason;
 
 @end
 
