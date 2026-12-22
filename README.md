@@ -21,9 +21,12 @@ Blue Bloom is a menu bar app that streams your Mac's audio to Bluetooth headphon
 
 - **Better codecs**: LDAC up to 96 kHz / 24-bit (330, 660 or 990 kbps), LHDC V5 up to 96 kHz / 24-bit (256 to 1000 kbps, experimental), aptX HD (24-bit), aptX, AAC up to 320 kbps, and SBC including SBC XQ (dual channel, about 500 kbps).
 - **Adaptive bitrate**: when the Bluetooth link gets congested, LDAC, LHDC V5, SBC and AAC step down and come back up once it clears.
-- **Wi-Fi coexistence**: detects 2.4 GHz Wi-Fi and adapts packet size and bitrate recovery automatically, plus an optional **Pause AirDrop and AirPlay while streaming** toggle in **Settings › Advanced › Wi-Fi Interference** to prevent AWDL dropouts on Macs with shared Wi-Fi and Bluetooth radios.
+- **Wi-Fi coexistence**: detects 2.4 GHz Wi-Fi and adapts packet size and bitrate recovery automatically, plus an optional **Pause AirDrop and AirPlay while streaming** toggle in **Settings › Advanced › Wi-Fi Interference** to prevent AWDL and Wi-Fi Aware (`nan0`) dropouts on Macs with shared Wi-Fi and Bluetooth radios.
+- **Bluetooth link priority & BLE mouse coexistence**: **Settings › Advanced › Bluetooth Link › Inherit the link priority from macOS** (on by default) helps keep high ACL link priority when taking over headphones; while a Bluetooth LE mouse or trackpad shares the radio, SBC and aptX automatically use 2-DH3 short packets and slower adaptive bitrate recovery.
+- **Headset plugins & Plugin Studio**: supports format 3 `.bbplugin` plugins that send vendor commands on connect (such as unlocking LDAC on HUAWEI FreeBuds Pro 5) or add controls like ANC, EQ and LED settings directly to the menu bar, with a built-in visual **Plugin Studio** for live preview and offline dry runs. See [`docs/plugins.md`](docs/plugins.md) and the example plugins in [`docs/plugins/`](docs/plugins).
 - **Sample rate that follows your music**: while Apple Music plays, Blue Bloom aims for the track's sample rate (within what the codec supports); otherwise it follows the output device. When a player sets the device to a rate the codec doesn't take (Roon in exclusive mode playing a 96 kHz album into aptX headphones, say), Blue Bloom converts it to the nearest rate the codec does take.
-- **Volume and buttons**: the Mac volume drives the headphones' own amplifier (AVRCP absolute volume), and the headphones' play, pause and skip buttons control the Mac.
+- **Volume and buttons**: the Mac volume drives the headphones' own amplifier (AVRCP absolute volume), and the headphones' play, pause and skip buttons control the Mac. For players that ignore AVRCP buttons, **Headphone buttons as media keys** in **Settings › Audio › Playback** (off by default; requires Accessibility permission, and a press wakes a sleeping display) sends system media keys instead.
+- **Use the headphones for calls**: optional toggle in **Settings › Audio › Playback** (off by default). When an app uses a microphone, Blue Bloom pauses music and hands the headphones back to macOS, then takes them back and resumes playback about 5 seconds after the call ends.
 - **Battery level** of the headphones in the menu.
 - **Automatic mode**: Blue Bloom takes over only when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.
 - **Update checks**: optionally checks GitHub Releases once a day (can be turned off in **Settings › General**, or triggered manually from **Settings › About**).
@@ -42,8 +45,8 @@ Blue Bloom is a menu bar app that streams your Mac's audio to Bluetooth headphon
 
 ## Limitations
 
-- While Blue Bloom is connected, other apps can't use the headphones' microphone, including calls, dictation and recording.
-- macOS uses the same Bluetooth radio to scan for nearby devices (for about 15 seconds when you come back to the Mac after a pause, and when the Sound menu or Control Center opens), and Macs with shared Wi-Fi and Bluetooth radios can also pause Bluetooth briefly during AWDL discovery (AirDrop/AirPlay). At a fixed bitrate, especially the highest one, the sound can drop out then; Adaptive steps down while a scan lasts, and enabling **Settings › Advanced › Pause AirDrop and AirPlay while streaming** prevents AWDL bursts while audio is playing.
+- By default, Blue Bloom keeps the headphones in playback mode and does not switch them to their microphone. If you enable **Use the headphones for calls** (**Settings › Audio › Playback**), Blue Bloom hands the headphones back to macOS when an app uses a microphone (switching takes a few seconds) and takes them back about 5 seconds after it finishes.
+- macOS uses the same Bluetooth radio to scan for nearby devices (for about 15 seconds when you come back to the Mac after a pause, and when the Sound menu or Control Center opens), and Macs with shared Wi-Fi and Bluetooth radios can also pause Bluetooth briefly during AWDL (AirDrop/AirPlay) or Wi-Fi Aware (`nan0`) discovery. At a fixed bitrate, especially the highest one, the sound can drop out then; Adaptive steps down while a scan lasts, and enabling **Settings › Advanced › Wi-Fi Interference › Pause AirDrop and AirPlay while streaming** prevents AWDL and Wi-Fi Aware (`nan0`) bursts while audio is playing.
 - LHDC V5 is experimental. Its encoder produces exactly the same output as the one in Android, an independent LHDC V5 decoder accepts its streams, and it plays on the real headphones tried so far, but firmware differs between brands and models (especially with the bitrates between the standard tiers); if it doesn't work, turn it off in **Settings › Codecs**. A **Headphones report** from anyone with LHDC V5 headphones helps a lot, whether it works or not. Earlier LHDC versions (3.0, 4.0) aren't supported.
 - Blue Bloom relies on private macOS interfaces, so a macOS update can break it. If that happens, turn Blue Bloom off or quit it.
 
@@ -55,7 +58,7 @@ Blue Bloom is a menu bar app that streams your Mac's audio to Bluetooth headphon
 2. Open Blue Bloom. It isn't signed with an Apple Developer ID yet, so macOS blocks it the first time: go to **System Settings › Privacy & Security** and click **Open Anyway**.
 3. Allow Bluetooth access, read the first-run notice, and install the Blue Bloom audio device when asked. This needs an administrator password once.
 
-After each update macOS asks for Bluetooth access again, because the app isn't signed with a Developer ID yet.
+After each update macOS asks for Bluetooth access again, because the app isn't signed with a Developer ID yet. If **Headphone buttons as media keys** is enabled, you may also need to re-grant **Accessibility** permission after updating.
 
 ### Build from source
 
@@ -73,7 +76,7 @@ tools/install-app.sh
 
 - Click the Blue Bloom icon in the menu bar to turn it on or off, pick headphones, and change the codec or quality from the streaming card.
 - Blue Bloom connects when you pick the headphones or click **Connect**, and when the headphones connect to the Mac by themselves, for example when you turn them on. It doesn't connect or retry on its own.
-- **Settings** has General, Codecs, Audio, Devices, Advanced and About.
+- **Settings** has General, Codecs, Audio, Devices, Plugins, Advanced and About.
 - To remove everything, use **Settings › Advanced › Uninstall Blue Bloom…**. It removes the audio device, the AWDL helper (if installed), the login item, settings and log, then moves the app to the Trash.
 
 ## Reporting problems
@@ -90,6 +93,12 @@ Headphones that haven't been tested yet are very welcome: the **Headphones repor
 ```sh
 bazel build //App:BlueBloom //CLI:bluebloom
 bazel run //tools/codectest:sbc_roundtrip    # also aac_roundtrip, ldac_roundtrip, lhdcv5_conformance
+```
+
+To build a smaller release bundle with stripped symbols and Swift `-Osize` (`tools/install-app.sh` uses `--config=release` by default):
+
+```sh
+bazel build --define=private_codecs=0 --config=release //App:BlueBloom
 ```
 
 The command-line tool `bluebloom` is mainly for development:

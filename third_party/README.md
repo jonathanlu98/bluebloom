@@ -22,7 +22,7 @@ The app ships the same information as `ThirdPartyNotices.txt` (Settings › Abou
 - Copyright (C) 2025 The Android Open Source Project. Apache License 2.0; see [`liblhdcv5/LICENSE`](liblhdcv5/LICENSE).
 - A C99 port, by William Ho, of the Rust LHDC V5 encoder in AOSP `packages/modules/Bluetooth` (`system/audio/codecs/lhdcv5`, `android17-release` at `c77db46`).
 - `src/lhdcv5_fft.c` is derived from KISS FFT, Copyright (c) 2003–2010 Mark Borgerding, BSD 3-Clause License. Upstream only has the SPDX identifier, so [`liblhdcv5/LICENSE.kissfft`](liblhdcv5/LICENSE.kissfft) holds the standard license text with that copyright line.
-- Copied unmodified from upstream: `include/`, `src/`, `LICENSE`.
+- Copied from [`WillyBilly06/LHDC-V5-Encoder`](https://github.com/WillyBilly06/LHDC-V5-Encoder) (`include/`, `src/`, `LICENSE`), with small modifications by Blue Bloom in `include/lhdcv5_enc.h`, `src/lhdcv5_api.c`, `src/lhdcv5_int.h` and `src/lhdcv5_process.c` to support intermediate 525–850 / 1000 kbps bitrates, dynamic bitrate switching and an exact MTU frame-size check (see [`liblhdcv5/VERSION`](liblhdcv5/VERSION)); the remaining upstream files—including `src/lhdcv5_fft.c` (derived from KISS FFT, BSD 3-Clause)—are unmodified.
 - Compiled with `-ffp-contract=off`: with it, the output is byte-identical to the AOSP Rust encoder on arm64 and x86_64; without it, clang's fused multiply-add changes the bitstream. [`tools/codectest/lhdcv5_conformance.c`](../tools/codectest/lhdcv5_conformance.c) checks this against digests made from the Rust encoder.
 - `lhdcv5_a2dp.h` and `lhdcv5_a2dp.c` are Blue Bloom's own A2DP wrapper (MIT), not part of upstream.
 

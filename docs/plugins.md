@@ -4,7 +4,7 @@ Some headphones change their behaviour when their phone app sends them a setting
 offer, noise cancelling, and so on. A Mac has no such app. Blue Bloom can send those bytes instead.
 
 A plugin is a file with commands for some headphones: JSON text under the extension `.bbplugin`. Open the file (double-click
-it in Finder), or choose it in **Settings › Headphones › Commands › Edit… › Install Plugin…**; Blue Bloom shows what the
+it in Finder), or choose it in **Settings › Plugins** (**Install Plugin…**, or drop the file there); Blue Bloom shows what the
 plugin says about itself and what it would do, and asks. Then switch it on for the headphones it is meant for: opening a file
 made for the headphones in use offers that in the same step. A file ending in `.json` is taken as well. A newer file with the same `id` replaces the installed
 plugin. Commands you only need for yourself can be written by hand in the same place, and **Export…** turns them into a

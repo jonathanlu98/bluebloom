@@ -374,7 +374,7 @@ static int AdaptiveFloorKbps(int rate, int minIndex) {
 - (BOOL)isPremium { return YES; }
 - (BOOL)isExperimental { return YES; }
 - (NSArray<NSNumber *> *)badgeColors { return @[@0x2BC48A, @0x1C9FB5]; }
-- (NSString *)credit { return @"LHDC V5 encoder — Android Open Source Project, C port by William Ho · Apache License 2.0"; }
+- (NSString *)credit { return @"LHDC V5 encoder — Android Open Source Project, C port by William Ho · Apache License 2.0 / BSD 3-Clause"; }
 - (NSString *)trademark { return @"LHDC is a trademark of Savitech Corporation."; }
 - (NSURL *)creditURL { return [NSURL URLWithString:@"https://github.com/WillyBilly06/LHDC-V5-Encoder"]; }
 

@@ -1,5 +1,6 @@
 /*
  * LHDC V5 encoder - internal definitions.
+ * Modified by Blue Bloom (see ../VERSION): exports lv5e_enc_lossy_channel_bytes for lhdcv5_enc_frame_bytes.
  *
  * Copyright (C) 2025, The Android Open Source Project
  * SPDX-License-Identifier: Apache-2.0

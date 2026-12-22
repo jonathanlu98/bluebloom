@@ -25,14 +25,14 @@
     "es": "Focal Bathys: ANC, LED del logotipo y ecualizador de 5 bandas"
   },
   "description": {
-    "en": "Controls Focal Bathys active noise cancelling (Silent / Soft / Transparency; Bathys firmware has no user-facing ANC Off mode), earcup logo backlight (Off / Dim / Bright), and 5-band custom User EQ over Qualcomm GAIA v2 RFCOMM SPP. Commands extracted from Bathys firmware; live device verification pending.",
-    "zh-Hans": "通过高通 GAIA v2 RFCOMM SPP 控制 Focal Bathys 主动降噪（静谧 / 柔和 / 通透；固件无用户级关闭降噪模式）、耳罩 Logo 背光（关 / 微亮 / 高亮）与 5 段自定义均衡器。协议从 Bathys 固件逆向提取，尚待真机实测验证。",
-    "zh-Hant": "透過高通 GAIA v2 RFCOMM SPP 控制 Focal Bathys 主動降噪（靜謐 / 柔和 / 通透；韌體未提供使用者關閉降噪模式）、耳罩 Logo 背光（關閉 / 微亮 / 高亮）與 5 段自訂等化器。通訊協定自 Bathys 韌體提取，尚待實機驗證。",
-    "ja": "Qualcomm GAIA v2 RFCOMM SPP 経由で Focal Bathys のアクティブノイズキャンセリング（Silent / Soft / 外部音取り込み、ファームウェアにユーザー向け ANC オフなし）、イヤーカップのロゴバックライト（オフ / 弱 / 強）、5 バンドカスタム EQ を制御します。コマンドは Bathys ファームウェアから抽出しており、実機確認は進行中です。",
-    "ko": "Qualcomm GAIA v2 RFCOMM SPP를 통해 Focal Bathys의 액티브 노이즈 캔슬링(Silent / Soft / 주변음 허용; 펌웨어에 사용자용 ANC 끄기 모드 없음), 이어컵 로고 백라이트(끄기 / 어둡게 / 밝게), 5밴드 사용자 지정 EQ를 제어합니다. 명령은 Bathys 펌웨어에서 추출되었으며 실기기 검증 대기 중입니다.",
-    "de": "Steuert die aktive Geräuschunterdrückung des Focal Bathys (Silent / Soft / Transparenz; die Firmware bietet keinen ANC-Aus-Modus), die Logo-Beleuchtung an den Hörmuscheln (Aus / Gedimmt / Hell) sowie den benutzerdefinierten 5-Band-EQ über Qualcomm GAIA v2 RFCOMM SPP. Befehle wurden aus der Bathys-Firmware extrahiert; Prüfung am Gerät steht aus.",
-    "fr": "Contrôle la réduction active du bruit du Focal Bathys (Silent / Soft / Transparence ; le firmware ne propose pas de mode ANC désactivé), le rétroéclairage du logo sur les coques (Désactivé / Faible / Fort) et l’égaliseur personnalisé 5 bandes via Qualcomm GAIA v2 RFCOMM SPP. Commandes extraites du firmware Bathys ; vérification sur appareil en attente.",
-    "es": "Controla la cancelación activa de ruido del Focal Bathys (Silent / Soft / Transparencia; el firmware no incluye modo ANC desactivado), la retroiluminación del logotipo en los auriculares (Desactivado / Tenue / Brillante) y el ecualizador personalizado de 5 bandas mediante Qualcomm GAIA v2 RFCOMM SPP. Comandos extraídos del firmware de Bathys; verificación en dispositivo pendiente."
+    "en": "Controls active noise cancelling (Silent / Soft / Transparency), earcup logo backlight (Off / Dim / Bright), and 5-band custom EQ on Focal Bathys headphones over GAIA v2.",
+    "zh-Hans": "通过 GAIA v2 控制 Focal Bathys 耳机的降噪模式（静谧 / 柔和 / 通透）、耳罩 Logo 背光（关 / 微亮 / 高亮）与 5 段自定义均衡器。",
+    "zh-Hant": "透過 GAIA v2 控制 Focal Bathys 耳機的降噪模式（靜謐 / 柔和 / 通透）、耳罩 Logo 背光（關閉 / 微亮 / 高亮）與 5 段自訂等化器。",
+    "ja": "GAIA v2 経由で Focal Bathys ヘッドホンのアクティブノイズキャンセリング（Silent / Soft / 外部音取り込み）、イヤーカップのロゴバックライト（オフ / 弱 / 強）、5 バンドカスタム EQ を制御します。",
+    "ko": "GAIA v2를 통해 Focal Bathys 헤드폰의 액티브 노이즈 캔슬링(Silent / Soft / 주변음 허용), 이어컵 로고 백라이트(끄기 / 어둡게 / 밝게), 5밴드 사용자 지정 EQ를 제어합니다.",
+    "de": "Steuert aktive Geräuschunterdrückung (Silent / Soft / Transparenz), Logo-Beleuchtung an den Hörmuscheln (Aus / Gedimmt / Hell) und den benutzerdefinierten 5-Band-EQ des Focal Bathys über GAIA v2.",
+    "fr": "Contrôle la réduction active du bruit (Silent / Soft / Transparence), le rétroéclairage du logo sur les coques (Désactivé / Faible / Fort) et l’égaliseur personnalisé 5 bandes du Focal Bathys via GAIA v2.",
+    "es": "Controla la cancelación activa de ruido (Silent / Soft / Transparencia), la retroiluminación del logotipo en los auriculares (Desactivado / Tenue / Brillante) y el ecualizador personalizado de 5 bandas en los Focal Bathys mediante GAIA v2."
   },
   "author": "Blue Bloom",
   "match": [

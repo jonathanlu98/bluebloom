@@ -1,6 +1,8 @@
 /*
  * Core lossy encoding: quantization, symbol generation, rate control,
  * bitstream packing.
+ * Modified by Blue Bloom (see ../VERSION): exports lv5e_enc_lossy_channel_bytes (renamed from static
+ * lhdc_enc_lossy_nbyte_num_read) for lhdcv5_enc_frame_bytes.
  * Copyright (C) 2025, The Android Open Source Project
  * SPDX-License-Identifier: Apache-2.0
  */
