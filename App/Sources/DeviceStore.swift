@@ -175,12 +175,7 @@ final class DeviceStore {
     func refresh() {
         guard active, !Snapshot.isActive else { return }
         let connectedBefore = Set(devices.filter(\.isConnected).map(\.address))
-        defer {
-            let connectedNow = Set(devices.filter(\.isConnected).map(\.address))
-            for address in connectedBefore.subtracting(connectedNow).sorted() { onDisconnected?(address) }
-            for device in devices where device.isConnected && !connectedBefore.contains(device.address) { onConnected?(device.address) }
-        }
-        bluetoothOn = IOBluetoothHostController.default()?.powerState == kBluetoothHCIPowerStateON
+        let updatedBluetoothOn = IOBluetoothHostController.default()?.powerState == kBluetoothHCIPowerStateON
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         let accessories = BatteryLevels.accessories()
         // macOS can list the same headphones more than once among paired devices (seen on macOS 27.2: two identical rows, both
@@ -191,7 +186,7 @@ final class DeviceStore {
             if let kept = unique[address], kept.isConnected() || !device.isConnected() { continue }
             unique[address] = device
         }
-        devices = unique.values.map { device in
+        let updatedDevices = unique.values.map { device in
             let connected = device.isConnected()
             return BluetoothDevice(address: device.addressString ?? "", name: device.name ?? device.addressString ?? "?",
                                    isConnected: connected, minorClass: device.deviceClassMinor,
@@ -199,7 +194,12 @@ final class DeviceStore {
         }
         // The address breaks ties between headphones of the same name, so their order does not change between refreshes
         .sorted { ($0.isConnected ? 0 : 1, $0.name, $0.address) < ($1.isConnected ? 0 : 1, $1.name, $1.address) }
+        if bluetoothOn != updatedBluetoothOn { bluetoothOn = updatedBluetoothOn }
+        if updatedDevices != devices { devices = updatedDevices }
         watcher.watchDisconnects(paired.filter { $0.isConnected() })
+        let connectedNow = Set(devices.filter(\.isConnected).map(\.address))
+        for address in connectedBefore.subtracting(connectedNow).sorted() { onDisconnected?(address) }
+        for device in devices where device.isConnected && !connectedBefore.contains(device.address) { onConnected?(device.address) }
     }
 
     // Audio-class devices, or devices with an A2DP Sink (0x110B) in SDP

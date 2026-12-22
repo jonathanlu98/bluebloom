@@ -94,40 +94,47 @@ struct PluginsSettingsPane: View {
         .sheet(item: $editingLegacyDevice) { device in
             HeadsetCommandsSheet(device: device, record: model.devices.record(device.address))
         }
-        .alert(Text("Install “\(pendingInstall?.plugin.name ?? "")”?"), isPresented: Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } })) {
-            Button("Install") { install() }
+        .alert(Text("Install “\(pendingInstall?.plugin.name ?? "")”?"),
+               isPresented: Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } }),
+               presenting: pendingInstall) { pending in
+            Button("Install") { install(pending) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(verbatim: installMessage)
+        } message: { pending in
+            Text(verbatim: installMessage(for: pending))
         }
         .alert(Text("Use “\(pendingMismatch?.plugin.name ?? "")” with these headphones?"),
-               isPresented: Binding(get: { pendingMismatch != nil }, set: { if !$0 { pendingMismatch = nil } })) {
+               isPresented: Binding(get: { pendingMismatch != nil }, set: { if !$0 { pendingMismatch = nil } }),
+               presenting: pendingMismatch) { mismatch in
             Button("Use Anyway") {
-                if let mismatch = pendingMismatch {
-                    model.setPlugin(mismatch.plugin.identifier, enabled: true, for: mismatch.device.address)
-                }
+                model.setPlugin(mismatch.plugin.identifier, enabled: true, for: mismatch.device.address)
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("This plugin is made for other headphones. Its commands may mean something else to these.")
         }
-        .alert(Text("This plugin can't be installed"), isPresented: Binding(get: { fileError != nil }, set: { if !$0 { fileError = nil } })) {
+        .alert(Text("This plugin can't be installed"),
+               isPresented: Binding(get: { fileError != nil }, set: { if !$0 { fileError = nil } }),
+               presenting: fileError) { _ in
             Button("OK") {}
-        } message: {
-            Text(verbatim: fileError ?? "")
+        } message: { message in
+            Text(verbatim: message)
         }
-        .alert(Text("Remove “\(removalName)”?"), isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
+        .alert(Text("Remove “\(removalName)”?"),
+               isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+               presenting: pendingRemoval) { id in
             Button("Remove", role: .destructive) {
-                if let id = pendingRemoval { model.removePlugin(id) }
+                model.removePlugin(id)
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("It will be removed for all headphones.")
         }
     }
 
     @ViewBuilder
     private var installedSections: some View {
+        let failedPlugins = failedPluginIDs
+        let listed = listedPluginIDs
         Section {
             if model.plugins.plugins.isEmpty {
                 Text("No plugins installed. Drop a .bbplugin file here, or choose one.")
@@ -136,7 +143,15 @@ struct PluginsSettingsPane: View {
             } else {
                 List {
                     ForEach(model.plugins.plugins, id: \.identifier) { plugin in
-                        pluginRow(plugin)
+                        PluginRow(
+                            plugin: plugin,
+                            listed: listed,
+                            lastFailed: failedPlugins.contains(plugin.identifier),
+                            onDetails: { detail = PluginReference(id: plugin.identifier) },
+                            onRemove: { pendingRemoval = plugin.identifier },
+                            onMismatch: { active in pendingMismatch = PendingMismatch(plugin: plugin, device: active) },
+                            openStudioWindow: { openStudioWindow() }
+                        )
                     }
                     .onMove { from, to in
                         model.movePlugins(fromOffsets: from, toOffset: to)
@@ -217,125 +232,24 @@ struct PluginsSettingsPane: View {
         return model.plugins.plugin(id)?.name ?? id
     }
 
-    private var installMessage: String {
-        guard let pending = pendingInstall else { return "" }
+    private var listedPluginIDs: [String] { model.plugins.plugins.map(\.identifier) }
+
+    // Latest entry per plugin without flattening and sorting the whole log for every row
+    private var failedPluginIDs: Set<String> {
+        var latest: [String: PluginLogEntry] = [:]
+        for entries in model.executionLog.values {
+            for entry in entries where !entry.pluginIdentifier.isEmpty {
+                if let current = latest[entry.pluginIdentifier], current.date > entry.date { continue }
+                latest[entry.pluginIdentifier] = entry
+            }
+        }
+        return Set(latest.compactMap { $0.value.outcome == .failed ? $0.key : nil })
+    }
+
+    private func installMessage(for pending: PendingInstall) -> String {
         guard let device = pending.device else { return pending.details }
         let name = device.name
         return pending.details + "\n\n" + String(localized: "It will be used with “\(name)”, which it is made for.")
-    }
-
-    // Minimal plugin row: drag handle, name + single-line metadata (with amber hint for overlap/failure), direct toggle
-    // for the current headphones, and chevron to open details
-    @ViewBuilder
-    private func pluginRow(_ plugin: HeadsetPlugin) -> some View {
-        let active = model.activeDevice
-        let onForActive = active.map { model.devices.record($0.address).plugins.contains(plugin.identifier) } ?? false
-        let fitsActive = active.flatMap { model.pluginFits(plugin, device: $0) }
-        let listed = model.plugins.plugins.map(\.identifier)
-        let overlap = model.plugins.overlap(plugin)
-        let lastFailed = model.logEntries(plugin: plugin.identifier).last?.outcome == .failed
-
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "line.3.horizontal")
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-
-            Button {
-                detail = PluginReference(id: plugin.identifier)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: plugin.name)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    HStack(spacing: 4) {
-                        Text(verbatim: rowMetadata(plugin))
-                            .foregroundStyle(.secondary)
-                        if let overlap {
-                            let other = overlap.winner.name
-                            Text(verbatim: "· " + String(localized: "Overlaps “\(other)”"))
-                                .foregroundStyle(.orange)
-                        } else if lastFailed {
-                            Text(verbatim: "· " + String(localized: "Last run failed"))
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    .font(.caption)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if let active {
-                Toggle(isOn: Binding(
-                    get: { onForActive },
-                    set: { on in
-                        if on, fitsActive == false {
-                            pendingMismatch = PendingMismatch(plugin: plugin, device: active)
-                        } else {
-                            model.setPlugin(plugin.identifier, enabled: on, for: active.address)
-                        }
-                    }
-                )) {
-                    Text(verbatim: plugin.name)
-                }
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .help(Text("Use with “\(active.name)”"))
-            }
-
-            Button {
-                detail = PluginReference(id: plugin.identifier)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 14, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(Text("Details…"))
-            .accessibilityLabel(Text("Details…"))
-        }
-        .padding(.vertical, 2)
-        .contextMenu {
-            Button("Details…") { detail = PluginReference(id: plugin.identifier) }
-            Button("Edit in Studio…") {
-                if model.prepareEditPluginInStudio(plugin.identifier) {
-                    openStudioWindow()
-                }
-            }
-            Button("Duplicate…") {
-                if model.prepareEditPluginInStudio(plugin.identifier, duplicate: true) {
-                    openStudioWindow()
-                }
-            }
-            Divider()
-            Button("Move Up") { model.movePlugin(plugin.identifier, up: true) }
-                .disabled(listed.first == plugin.identifier)
-            Button("Move Down") { model.movePlugin(plugin.identifier, up: false) }
-                .disabled(listed.last == plugin.identifier)
-            Divider()
-            Button("Remove…", role: .destructive) { pendingRemoval = plugin.identifier }
-        }
-    }
-
-    private func rowMetadata(_ plugin: HeadsetPlugin) -> String {
-        var parts: [String] = []
-        if !plugin.version.isEmpty { parts.append(plugin.version) }
-        if !plugin.controls.isEmpty {
-            let n = String(plugin.controls.count)
-            parts.append(plugin.controls.count == 1 ? String(localized: "\(n) control") : String(localized: "\(n) controls"))
-        }
-        if !plugin.commands.isEmpty {
-            let n = String(plugin.commands.count)
-            parts.append(plugin.commands.count == 1 ? String(localized: "\(n) command") : String(localized: "\(n) commands"))
-        }
-        return parts.joined(separator: " · ")
     }
 
     // A stored file this version cannot read: why, and that a newer Blue Bloom may read it
@@ -426,8 +340,7 @@ struct PluginsSettingsPane: View {
         }
     }
 
-    private func install() {
-        guard let pending = pendingInstall else { return }
+    private func install(_ pending: PendingInstall) {
         switch model.installPlugin(pending.data) {
         case .success(let installed):
             if let device = pending.device { model.setPlugin(installed.identifier, enabled: true, for: device.address) }
@@ -435,5 +348,121 @@ struct PluginsSettingsPane: View {
             fileError = error.message
         }
         pendingInstall = nil
+    }
+}
+
+// Minimal plugin row: drag handle, name + single-line metadata (with amber hint for overlap/failure), direct toggle
+// for the current headphones, and chevron to open details
+private struct PluginRow: View {
+    @Environment(AppModel.self) private var model
+    let plugin: HeadsetPlugin
+    let listed: [String]
+    let lastFailed: Bool
+    let onDetails: () -> Void
+    let onRemove: () -> Void
+    let onMismatch: (BluetoothDevice) -> Void
+    let openStudioWindow: () -> Void
+
+    var body: some View {
+        let active = model.activeDevice
+        let overlap = model.plugins.overlap(plugin)
+
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+
+            Button(action: onDetails) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: plugin.name)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 4) {
+                        Text(verbatim: rowMetadata(plugin))
+                            .foregroundStyle(.secondary)
+                        if let overlap {
+                            let other = overlap.winner.name
+                            Text(verbatim: "· " + String(localized: "Overlaps “\(other)”"))
+                                .foregroundStyle(.orange)
+                        } else if lastFailed {
+                            Text(verbatim: "· " + String(localized: "Last run failed"))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let active {
+                Toggle(isOn: Binding(
+                    get: { model.devices.record(active.address).plugins.contains(plugin.identifier) },
+                    set: { on in
+                        if on, model.pluginFits(plugin, device: active) == false {
+                            onMismatch(active)
+                        } else {
+                            model.setPlugin(plugin.identifier, enabled: on, for: active.address)
+                        }
+                    }
+                )) {
+                    Text(verbatim: plugin.name)
+                }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .help(Text("Use with “\(active.name)”"))
+            }
+
+            Button(action: onDetails) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 14, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(Text("Details…"))
+            .accessibilityLabel(Text("Details…"))
+        }
+        .padding(.vertical, 2)
+        .contextMenu {
+            Button("Details…") { onDetails() }
+            Button("Edit in Studio…") {
+                if model.prepareEditPluginInStudio(plugin.identifier) {
+                    openStudioWindow()
+                }
+            }
+            Button("Duplicate…") {
+                if model.prepareEditPluginInStudio(plugin.identifier, duplicate: true) {
+                    openStudioWindow()
+                }
+            }
+            Divider()
+            Button("Move Up") { model.movePlugin(plugin.identifier, up: true) }
+                .disabled(listed.first == plugin.identifier)
+            Button("Move Down") { model.movePlugin(plugin.identifier, up: false) }
+                .disabled(listed.last == plugin.identifier)
+            Divider()
+            Button("Remove…", role: .destructive) { onRemove() }
+        }
+    }
+
+    private func rowMetadata(_ plugin: HeadsetPlugin) -> String {
+        var parts: [String] = []
+        if !plugin.version.isEmpty { parts.append(plugin.version) }
+        if !plugin.controls.isEmpty {
+            let n = String(plugin.controls.count)
+            parts.append(plugin.controls.count == 1 ? String(localized: "\(n) control") : String(localized: "\(n) controls"))
+        }
+        if !plugin.commands.isEmpty {
+            let n = String(plugin.commands.count)
+            parts.append(plugin.commands.count == 1 ? String(localized: "\(n) command") : String(localized: "\(n) commands"))
+        }
+        return parts.joined(separator: " · ")
     }
 }

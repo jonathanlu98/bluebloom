@@ -89,12 +89,13 @@ struct PluginDetailSheet: View {
         .frame(width: 560, height: 600)
         .onAppear { address = address ?? defaultAddress }
         .alert(Text("Use “\(model.plugins.plugin(pluginID)?.name ?? "")” with these headphones?"),
-               isPresented: Binding(get: { pendingMismatch != nil }, set: { if !$0 { pendingMismatch = nil } })) {
+               isPresented: Binding(get: { pendingMismatch != nil }, set: { if !$0 { pendingMismatch = nil } }),
+               presenting: pendingMismatch) { device in
             Button("Use Anyway") {
-                if let device = pendingMismatch { model.setPlugin(pluginID, enabled: true, for: device.address) }
+                model.setPlugin(pluginID, enabled: true, for: device.address)
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("This plugin is made for other headphones. Its commands may mean something else to these.")
         }
         .alert(Text("Remove “\(model.plugins.plugin(pluginID)?.name ?? "")”?"), isPresented: $confirmRemoval) {
