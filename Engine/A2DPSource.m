@@ -3338,7 +3338,8 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     [_signal close];
     [_audioGuard stop];
     __weak typeof(self) weakSelf = self;
-    [self closeRFCOMMChannelsThen:^{
+    // Also any channel HeadsetCommandSender holds on these headphones: the link may be cut below (cancelConnection)
+    [self closeRFCOMMChannelsBeforeDisconnectThen:^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
         if (strongSelf->_uuid) {

@@ -239,7 +239,9 @@ static void TestSDPBytes(void) {
     Check([[SDPLookupBytes serviceUUIDFromText:nil] isEqualToData:Hex(@"11 01")] &&
           [[SDPLookupBytes serviceUUIDFromText:@"1101"] isEqualToData:Hex(@"11 01")] &&
           [[SDPLookupBytes serviceUUIDFromText:@"0000FE2C-0000-1000-8000-00805F9B34FB"] isEqualToData:Hex(@"00 00 FE 2C 00 00 10 00 80 00 00 80 5F 9B 34 FB")] &&
-          ![SDPLookupBytes serviceUUIDFromText:@"11G1"] && ![SDPLookupBytes serviceUUIDFromText:@"110"] && ![SDPLookupBytes serviceUUIDFromText:@"not-a-uuid"],
+          ![SDPLookupBytes serviceUUIDFromText:@"11G1"] && ![SDPLookupBytes serviceUUIDFromText:@"110"] && ![SDPLookupBytes serviceUUIDFromText:@"not-a-uuid"] &&
+          ![SDPLookupBytes serviceUUIDFromText:@" 110"] && ![SDPLookupBytes serviceUUIDFromText:@"0x11"] && ![SDPLookupBytes serviceUUIDFromText:@"+110"] &&
+          [[SDPLookupBytes serviceUUIDFromText:@"fe2c"] isEqualToData:Hex(@"FE 2C")],
         @"service UUIDs: the Serial Port service by default, 16 bits as 2 bytes, 128 bits as 16, anything else refused");
     NSData *request = [SDPLookupBytes serviceSearchAttributeRequestWithTransaction:0x0102 serviceUUID:Hex(@"11 01") maxBytes:0x0200 continuation:nil];
     Check([request isEqualToData:Hex(@"06 01 02 00 0D 35 03 19 11 01 02 00 35 03 09 00 04 00")],
@@ -386,6 +388,18 @@ static void TestSDPClient(void) {
     }, nil);
     Check(outcome.done && !outcome.channels, @"a continuation state over 16 bytes fails");
 
+    // ParameterLength one longer than its contents (a stray byte after the continuation state, inside the PDU)
+    outcome = Query(spp, 1, ^NSData *(NSData *request, NSUInteger index) {
+        NSMutableData *pdu = [Response(TransactionOf(request), Lists(@[Record(1)]), nil) mutableCopy];
+        uint8_t *bytes = pdu.mutableBytes;
+        size_t length = ((size_t)bytes[3] << 8 | bytes[4]) + 1;
+        bytes[3] = (uint8_t)(length >> 8);
+        bytes[4] = (uint8_t)length;
+        [pdu appendBytes:"\0" length:1];
+        return pdu;
+    }, nil);
+    Check(outcome.done && !outcome.channels, [NSString stringWithFormat:@"bytes past the continuation state fail (%@)", outcome.detail]);
+
     outcome = Query(spp, 2, ^NSData *(NSData *request, NSUInteger index) {
         return Response(TransactionOf(request), Hex(@"35"), Hex(@"01 01"));
     }, nil);
@@ -425,8 +439,28 @@ static void TestSDPClient(void) {
 #pragma mark Fake headphones
 
 // Headphones made of socketpairs, with bluetoothd's service list (old: listed) and what an SDP query over the air finds (now)
+@class Headphones;
+
+// The fake headphones' SDP over the air: answers after a delay; cancelled, it closes its "PSM 1" (psm1-close in the timeline)
+// and confirms after psm1AckDelay (psm1-closed), then its completion comes with nil
+@interface FakeAirQuery : NSObject <HeadsetAirQuery>
+@property (nonatomic, weak) Headphones *headphones;
+@property (nonatomic) BOOL cancelled;
+@property (nonatomic) BOOL done;
+@property (nonatomic) NSUInteger completions;
+@property (nonatomic, copy) void (^completion)(NSArray<NSNumber *> *, NSString *);
+@property (nonatomic, strong) NSMutableArray<dispatch_block_t> *closeWaiters;
+- (void)answer:(NSArray<NSNumber *> *)channels;
+@end
+
 @interface Headphones : NSObject <HeadsetCommandTransport>
 @property (nonatomic, copy, nullable) void (^rfcommClosedHandler)(uint8_t channel, int result);
+// How long SDP over the air takes to answer (default 20 ms), and to confirm closing PSM 1 when cancelled (default 30 ms)
+@property (nonatomic) double airDelay;
+@property (nonatomic) double psm1AckDelay;
+@property (nonatomic, strong, nullable) FakeAirQuery *lastAirQuery;
+// Per channel: how long bluetoothd takes to confirm closing it (closeAckDelay otherwise)
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *closeAckDelays;
 @property (nonatomic) uint8_t listed;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *refused;
 // What SDP over the air answers: channels (nil: the query fails); NO: the transport cannot ask over the air
@@ -459,6 +493,9 @@ static void TestSDPClient(void) {
         _canAskOverAir = YES;
         _connected = YES;
         _acksClose = YES;
+        _airDelay = 0.02;
+        _psm1AckDelay = 0.03;
+        _closeAckDelays = [NSMutableDictionary dictionary];
         _openRequests = [NSMutableArray array];
         _closed = [NSMutableArray array];
         _timeline = [NSMutableArray array];
@@ -482,14 +519,19 @@ static void TestSDPClient(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ completion(channel, channel ? nil : @"(none)"); });
 }
 
-- (void)queryRFCOMMChannelsOverAirForServiceUUID:(NSString *)uuidText device:(NSUUID *)device address:(NSString *)address
-                                      completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
+- (id<HeadsetAirQuery>)queryRFCOMMChannelsOverAirForServiceUUID:(NSString *)uuidText device:(NSUUID *)device address:(NSString *)address
+                                                      completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
     _airQueries++;
     [_timeline addObject:@"sdp"];
     NSArray<NSNumber *> *air = _air;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        completion(air, air ? @"fake SDP" : @"fake SDP failed");
+    FakeAirQuery *query = [FakeAirQuery new];
+    query.headphones = self;
+    query.completion = completion;
+    _lastAirQuery = query;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_airDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [query answer:air];
     });
+    return query;
 }
 
 - (void)checkLinkForAddress:(NSString *)address completion:(void (^)(NSUUID *, BOOL, NSString *))completion {
@@ -545,7 +587,8 @@ static void TestSDPClient(void) {
     [self drop];
     if (!_acksClose) return;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_closeAckDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    double delay = _closeAckDelays[@(channel)] ? _closeAckDelays[@(channel)].doubleValue : _closeAckDelay;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
         [strongSelf.timeline addObject:[NSString stringWithFormat:@"closed:%u", channel]];
@@ -555,6 +598,51 @@ static void TestSDPClient(void) {
 
 - (void)dealloc {
     [self drop];
+}
+
+@end
+
+@implementation FakeAirQuery
+
+- (instancetype)init {
+    if ((self = [super init])) _closeWaiters = [NSMutableArray array];
+    return self;
+}
+
+- (void)deliver:(NSArray<NSNumber *> *)channels detail:(NSString *)detail {
+    if (_done) return;
+    _done = YES;
+    _completions++;
+    void (^completion)(NSArray<NSNumber *> *, NSString *) = _completion;
+    _completion = nil;
+    if (completion) completion(channels, detail);
+}
+
+- (void)answer:(NSArray<NSNumber *> *)channels {
+    if (_cancelled || _done) return;
+    [self deliver:channels detail:channels ? @"fake SDP" : @"fake SDP failed"];
+}
+
+- (void)cancelWithTimeout:(double)timeoutSeconds completion:(dispatch_block_t)completion {
+    if (_done || _cancelled) {
+        if (_done || timeoutSeconds <= 0) {
+            if (completion) completion();
+        } else if (completion) {
+            [_closeWaiters addObject:[completion copy]];
+        }
+        return;
+    }
+    _cancelled = YES;
+    [_headphones.timeline addObject:@"psm1-close"];
+    if (completion && timeoutSeconds > 0) [_closeWaiters addObject:[completion copy]];
+    else if (completion) completion();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_headphones.psm1AckDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.headphones.timeline addObject:@"psm1-closed"];
+        NSArray<dispatch_block_t> *waiters = [self.closeWaiters copy];
+        [self.closeWaiters removeAllObjects];
+        for (dispatch_block_t waiter in waiters) waiter();
+        [self deliver:nil detail:@"cancelled"];
+    });
 }
 
 @end
@@ -864,6 +952,257 @@ static void TestSender(void) {
     HeadsetCommandSender.linkIdleSeconds = 0;
 }
 
+#pragma mark Over the air, cut short
+
+// A session's L2CAP side for SDPOverAirQuery: PSM 1 is a socketpair with an SDPServer on the other end; bluetoothd's close
+// confirmation comes ackDelay after closeChannel:psm:
+@interface FakeHost : NSObject <SDPLookupChannelHost>
+@property (nonatomic, copy, nullable) void (^channelClosedHandler)(uint16_t psm, int result);
+@property (nonatomic) double openDelay;
+@property (nonatomic) double ackDelay;
+@property (nonatomic, copy, nullable) NSData * (^respond)(NSData *request, NSUInteger index);
+@property (nonatomic, strong, nullable) SDPServer *server;
+@property (nonatomic, strong) NSMutableArray<NSString *> *timeline;
+@property (nonatomic) NSUInteger closes;
+- (void)peerCloses;
+@end
+
+@implementation FakeHost
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _ackDelay = 0.04;
+        _timeline = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)openChannel:(NSUUID *)device psm:(uint16_t)psm handler:(ChannelOpenHandler)handler {
+    [_timeline addObject:@"open"];
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        handler(1, 0, 0, -1);
+        return;
+    }
+    _server = [[SDPServer alloc] initWithFD:fds[1]];
+    _server.respond = _respond;
+    int fd = fds[0];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_openDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.timeline addObject:@"opened"];
+        handler(0, 0x40, 672, fd);
+    });
+}
+
+- (void)closeChannel:(NSUUID *)device psm:(uint16_t)psm {
+    _closes++;
+    [_timeline addObject:@"close"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_ackDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.timeline addObject:@"closed"];
+        if (self.channelClosedHandler) self.channelClosedHandler(psm, 0);
+    });
+}
+
+// The headphones end PSM 1 themselves: bluetoothd says so first, then the socket ends
+- (void)peerCloses {
+    [_timeline addObject:@"peer-closed"];
+    if (_channelClosedHandler) _channelClosedHandler(SDPLookupPSM, 0);
+    [_server closeNow];
+}
+
+@end
+
+static void TestOverAirCancel(void) {
+    printf("SDP over the air cut short: PSM 1 closed at once, every close waited for\n");
+    NSData *spp = Hex(@"11 01");
+    __block NSUInteger previousCalls = 0;
+    void (^previous)(uint16_t, int) = ^(uint16_t psm, int result) { previousCalls++; };
+
+    // Answered: closed and confirmed before completion, the session's handler put back
+    FakeHost *host = [FakeHost new];
+    host.channelClosedHandler = previous;
+    NSData *lists = Lists(@[Record(1)]);
+    host.respond = ^NSData *(NSData *request, NSUInteger index) { return Response(TransactionOf(request), lists, nil); };
+    SDPOverAirQuery *query = [[SDPOverAirQuery alloc] initWithHost:host device:[NSUUID UUID] serviceUUID:spp timeout:1];
+    __block NSUInteger completions = 0;
+    __block NSArray<NSNumber *> *found = nil;
+    __block NSString *detail = nil;
+    [query startWithCompletion:^(NSArray<NSNumber *> *channels, NSString *text) {
+        completions++;
+        found = channels;
+        detail = text;
+        [host.timeline addObject:@"done"];
+    }];
+    SpinUntil(1.5, ^BOOL { return completions > 0; });
+    Check(completions == 1 && [found isEqualToArray:@[@1]] && [[host.timeline componentsJoinedByString:@" "] isEqualToString:@"open opened close closed done"] &&
+          !query.active && host.channelClosedHandler == previous && previousCalls == 1,
+        [NSString stringWithFormat:@"answered: channel 1, PSM 1 closed and confirmed first, handler restored (%@)", [host.timeline componentsJoinedByString:@" "]]);
+
+    // Cancelled while the headphones say nothing: the socket closed and PSM 1 closed in the call, the close waited for
+    host = [FakeHost new];
+    host.channelClosedHandler = previous;
+    previousCalls = 0;
+    query = [[SDPOverAirQuery alloc] initWithHost:host device:[NSUUID UUID] serviceUUID:spp timeout:2];
+    completions = 0;
+    found = @[];
+    [query startWithCompletion:^(NSArray<NSNumber *> *channels, NSString *text) {
+        completions++;
+        found = channels;
+        detail = text;
+    }];
+    SpinUntil(1, ^BOOL { return host.server.requests.count == 1; });
+    BOOL wasActive = query.active;
+    __block BOOL cancelDone = NO;
+    NSDate *start = [NSDate date];
+    [query cancelWithTimeout:0.5 completion:^{ cancelDone = YES; [host.timeline addObject:@"cancel-done"]; }];
+    BOOL closedInCall = host.closes == 1, completedInCall = completions > 0, doneInCall = cancelDone;
+    BOOL eof = SpinUntil(0.05, ^BOOL { return host.server.sawEOF; });
+    SpinUntil(1, ^BOOL { return cancelDone && completions > 0; });
+    double took = -start.timeIntervalSinceNow;
+    NSString *order = [host.timeline componentsJoinedByString:@" "];
+    Check(wasActive && closedInCall && !completedInCall && !doneInCall && eof && cancelDone && completions == 1 && !found &&
+          [detail containsString:@"cancelled"] && took < 0.2 && [order hasSuffix:@"close closed cancel-done"] && !query.active &&
+          host.channelClosedHandler == previous,
+        [NSString stringWithFormat:@"cancelled mid-query: fd and PSM 1 closed at once, done after the confirmation in %.0f ms, completion once with nil (%@)",
+            took * 1000, order]);
+    Spin(0.1);
+    Check(completions == 1 && host.closes == 1, @"nothing more after the cancel");
+
+    // Cancelled before bluetoothd answered the open: PSM 1 closed all the same, what opens later closed at once
+    host = [FakeHost new];
+    host.openDelay = 0.15;
+    query = [[SDPOverAirQuery alloc] initWithHost:host device:[NSUUID UUID] serviceUUID:spp timeout:2];
+    completions = 0;
+    [query startWithCompletion:^(NSArray<NSNumber *> *channels, NSString *text) { completions++; }];
+    Spin(0.02);
+    cancelDone = NO;
+    [query cancelWithTimeout:0.5 completion:^{ cancelDone = YES; }];
+    closedInCall = host.closes == 1;
+    SpinUntil(1, ^BOOL { return host.server.sawEOF; });
+    Check(closedInCall && cancelDone && completions == 1 && host.server.sawEOF && host.closes == 2,
+        [NSString stringWithFormat:@"cancelled with the open unanswered: closed at once and again when it opened, its fd closed (%@)",
+            [host.timeline componentsJoinedByString:@" "]]);
+
+    // The headphones closed PSM 1 first (bluetoothd already said so): no close sent, no 300 ms wait
+    host = [FakeHost new];
+    query = [[SDPOverAirQuery alloc] initWithHost:host device:[NSUUID UUID] serviceUUID:spp timeout:2];
+    completions = 0;
+    [query startWithCompletion:^(NSArray<NSNumber *> *channels, NSString *text) {
+        completions++;
+        found = channels;
+        detail = text;
+    }];
+    SpinUntil(1, ^BOOL { return host.server.requests.count == 1; });
+    start = [NSDate date];
+    [host peerCloses];
+    SpinUntil(1, ^BOOL { return completions > 0; });
+    took = -start.timeIntervalSinceNow;
+    Check(completions == 1 && !found && host.closes == 0 && took < 0.1,
+        [NSString stringWithFormat:@"closed by the headphones first: no closeChannel, done in %.0f ms (%@)", took * 1000, detail]);
+
+    // On a link: a runner cancelled during the query ends it at once, the query's late answer is ignored
+    Headphones *headphones = [Headphones new];
+    headphones.refused[@2] = @913;
+    headphones.air = @[@1];
+    headphones.airDelay = 1.0;
+    HeadsetCommandLink *link = [[HeadsetCommandLink alloc] initWithSession:headphones device:[NSUUID UUID] address:@"aa:bb:cc:dd:ee:01"];
+    HeadsetCommandRunner *runner = [[HeadsetCommandRunner alloc] initWithLink:link commands:@[SPPCommand(@"a#0", @"5A 01", nil)]];
+    __block BOOL ran = NO;
+    [runner runWithCompletion:^(NSUInteger sent) { ran = YES; }];
+    SpinUntil(2, ^BOOL { return [headphones.timeline containsObject:@"sdp"]; });
+    BOOL openDuring = link.hasOpenChannel;
+    [runner cancel];
+    BOOL closingAtOnce = [headphones.timeline containsObject:@"psm1-close"];
+    SpinUntil(1, ^BOOL { return !link.hasOpenChannel; });
+    Spin(1.1);
+    Check(openDuring && closingAtOnce && [headphones.timeline containsObject:@"psm1-closed"] && !link.hasOpenChannel && !ran &&
+          headphones.lastAirQuery.completions == 1 && [headphones.openRequests isEqualToArray:@[@2]],
+        [NSString stringWithFormat:@"runner cancelled during SDP: PSM 1 closed at once, link idle after the confirmation, no retry (%@)",
+            [headphones.timeline componentsJoinedByString:@" "]]);
+
+    // closeWithTimeout: on the link during the query waits for PSM 1 to close
+    headphones = [Headphones new];
+    headphones.refused[@2] = @913;
+    headphones.air = @[@1];
+    headphones.airDelay = 1.0;
+    headphones.psm1AckDelay = 0.06;
+    link = [[HeadsetCommandLink alloc] initWithSession:headphones device:[NSUUID UUID] address:@"aa:bb:cc:dd:ee:01"];
+    runner = [[HeadsetCommandRunner alloc] initWithLink:link commands:@[SPPCommand(@"a#0", @"5A 01", nil)]];
+    [runner runWithCompletion:^(NSUInteger sent) {}];
+    SpinUntil(2, ^BOOL { return [headphones.timeline containsObject:@"sdp"]; });
+    __block BOOL linkClosed = NO;
+    start = [NSDate date];
+    [link closeWithTimeout:0.5 completion:^{
+        linkClosed = YES;
+        [headphones.timeline addObject:@"link-closed"];
+    }];
+    BOOL earlyDone = linkClosed;
+    SpinUntil(1, ^BOOL { return linkClosed; });
+    took = -start.timeIntervalSinceNow;
+    NSString *timeline = [headphones.timeline componentsJoinedByString:@" "];
+    Check(!earlyDone && linkClosed && [timeline hasSuffix:@"psm1-close psm1-closed link-closed"] && took < 0.3 && !link.hasOpenChannel,
+        [NSString stringWithFormat:@"link closed during SDP: done after PSM 1's confirmation, %.0f ms (%@)", took * 1000, timeline]);
+    [runner cancel];
+
+    // HeadsetCommandSender closing during the query: the close answers once PSM 1 is closed
+    headphones = [Headphones new];
+    headphones.refused[@2] = @913;
+    headphones.air = @[@1];
+    headphones.airDelay = 1.0;
+    UseHeadphones(headphones, 2.5);
+    NSMutableDictionary<NSString *, HeadsetCommandReport *> *reports = [NSMutableDictionary dictionary];
+    Send(@[SPPCommand(@"s#0", @"5A 01", nil)], reports, nil);
+    SpinUntil(2, ^BOOL { return [headphones.timeline containsObject:@"sdp"]; });
+    BOOL senderOpen = [HeadsetCommandSender hasOpenChannelToAddress:@"aa:bb:cc:dd:ee:01"];
+    __block BOOL senderClosed = NO;
+    [HeadsetCommandSender closeConnectionsToAddress:@"aa:bb:cc:dd:ee:01" completion:^{
+        senderClosed = YES;
+        [headphones.timeline addObject:@"sender-closed"];
+    }];
+    SpinUntil(1, ^BOOL { return senderClosed && reports.count > 0; });
+    timeline = [headphones.timeline componentsJoinedByString:@" "];
+    NSUInteger closedAt = [headphones.timeline indexOfObject:@"psm1-closed"], senderAt = [headphones.timeline indexOfObject:@"sender-closed"];
+    Check(senderOpen && senderClosed && closedAt != NSNotFound && senderAt != NSNotFound && closedAt < senderAt &&
+          reports[@"s#0"].outcome != HeadsetCommandOutcomeSent && ![HeadsetCommandSender hasOpenChannelToAddress:@"aa:bb:cc:dd:ee:01"],
+        [NSString stringWithFormat:@"sender closed during SDP: answered after PSM 1 closed, the batch not sent (%@)", timeline]);
+    Spin(1.1);
+    [HeadsetCommandSender setTransportFactoryForTesting:nil];
+}
+
+static void TestCloseWhileSwitching(void) {
+    printf("A close while the link switches channels waits for both channels' confirmations\n");
+    // Channel 2 open, then a command for channel 3: 2 closes (confirmed after 100 ms) while 3 is asked for (answered after
+    // 50 ms, then closed aside, confirmed after 200 ms). A close arriving meanwhile waits for 2 and 3
+    Headphones *headphones = [Headphones new];
+    headphones.openAnswerDelay = 0.05;
+    headphones.closeAckDelays[@2] = @0.1;
+    headphones.closeAckDelays[@3] = @0.2;
+    HeadsetCommand *first = SPPCommand(@"w#0", @"5A 01", nil);
+    first.channel = 2;
+    HeadsetCommand *second = SPPCommand(@"w#1", @"5A 02", nil);
+    second.channel = 3;
+    HeadsetCommandLink *link = [[HeadsetCommandLink alloc] initWithSession:headphones device:[NSUUID UUID] address:@"aa:bb:cc:dd:ee:01"];
+    HeadsetCommandRunner *runner = [[HeadsetCommandRunner alloc] initWithLink:link commands:@[first, second]];
+    [runner runWithCompletion:^(NSUInteger sent) {}];
+    SpinUntil(2, ^BOOL { return [headphones.timeline containsObject:@"open:3"]; });
+    BOOL switching = [headphones.timeline containsObject:@"close:2"] && ![headphones.timeline containsObject:@"closed:2"];
+    __block BOOL closed = NO;
+    __block BOOL openAtDone = YES;
+    [link closeWithTimeout:0.6 completion:^{
+        closed = YES;
+        openAtDone = link.hasOpenChannel;
+        [headphones.timeline addObject:@"done"];
+    }];
+    SpinUntil(1.5, ^BOOL { return closed; });
+    NSArray<NSString *> *timeline = headphones.timeline;
+    NSUInteger closed2 = [timeline indexOfObject:@"closed:2"], closed3 = [timeline indexOfObject:@"closed:3"], done = [timeline indexOfObject:@"done"];
+    Check(switching && closed && closed2 != NSNotFound && closed3 != NSNotFound && done != NSNotFound && closed2 < done && closed3 < done &&
+          !openAtDone && [timeline containsObject:@"close:3"],
+        [NSString stringWithFormat:@"2 closing, 3 answered first and closed aside: done only after closed:2 and closed:3 (%@)",
+            [timeline componentsJoinedByString:@" "]]);
+    [runner cancel];
+    Spin(0.6);
+}
+
 #pragma mark StreamController
 
 @interface FakeDevice : NSObject
@@ -977,6 +1316,8 @@ int main(void) {
         TestSDPClient();
         TestRefresh();
         TestSender();
+        TestOverAirCancel();
+        TestCloseWhileSwitching();
         TestStreamController();
         if (gFailures) {
             printf("%d check(s) failed\n", gFailures);
