@@ -117,12 +117,24 @@ final class PluginStudioDocument {
     @ObservationIgnored private var validationWorkItem: DispatchWorkItem?
     @ObservationIgnored private var suppressSync = false
 
+    struct MTUChoice: Hashable {
+        let value: UInt16
+
+        var localizedLabel: String {
+            if value == 0 {
+                return String(localized: "No limit")
+            }
+            let bytes = String(value)
+            return String(localized: "\(bytes) B")
+        }
+    }
+
     static let codecChoices = ["LDAC", "LHDC V5", "aptX HD", "aptX", "AAC", "SBC"]
-    static let mtuChoices: [(label: String, value: UInt16)] = [
-        ("Off", 0),
-        ("127 B", 127),
-        ("330 B", 330),
-        ("672 B", 672),
+    static let mtuChoices: [MTUChoice] = [
+        MTUChoice(value: 0),
+        MTUChoice(value: 127),
+        MTUChoice(value: 330),
+        MTUChoice(value: 672),
     ]
 
     init() {
@@ -181,26 +193,58 @@ final class PluginStudioDocument {
         var targets: [MockRXTarget] = []
         for control in plugin.controls {
             if control.query != nil {
-                targets.append(.controlQuery(controlID: control.identifier, title: "\(control.name) · query"))
+                targets.append(.controlQuery(
+                    controlID: control.identifier,
+                    title: String(localized: "\(control.name) · Query")
+                ))
             }
             if control.write?.ackPattern != nil || control.write?.nackPattern != nil {
-                targets.append(.controlAck(controlID: control.identifier, title: "\(control.name) · set ack"))
+                targets.append(.controlAck(
+                    controlID: control.identifier,
+                    title: String(localized: "\(control.name) · Write ACK")
+                ))
             }
             if control.kind == .action {
                 for (idx, step) in control.actionSteps.enumerated() where step.kind == .expect {
-                    targets.append(.controlActionStep(controlID: control.identifier, stepIndex: idx,
-                                                      title: "\(control.name) · step \(idx + 1)"))
+                    let stepNumber = String(idx + 1)
+                    targets.append(.controlActionStep(
+                        controlID: control.identifier,
+                        stepIndex: idx,
+                        title: String(localized: "\(control.name) · Step \(stepNumber)")
+                    ))
                 }
             }
         }
         for cmd in plugin.commands {
-            let base = cmd.name.isEmpty ? HeadsetCommand.name(of: cmd.trigger) : cmd.name
+            let base = cmd.name.isEmpty ? PluginText.trigger(cmd.trigger) : cmd.name
             for (idx, step) in cmd.steps.enumerated() where step.kind == .expect {
-                targets.append(.commandStep(commandID: cmd.identifier, stepIndex: idx,
-                                            title: "\(base) · step \(idx + 1)"))
+                let stepNumber = String(idx + 1)
+                targets.append(.commandStep(
+                    commandID: cmd.identifier,
+                    stepIndex: idx,
+                    title: String(localized: "\(base) · Step \(stepNumber)")
+                ))
             }
         }
         return targets
+    }
+
+    func expectedRXPattern(for target: MockRXTarget?) -> String? {
+        guard let plugin = compiledPlugin, let target else { return nil }
+        switch target {
+        case .commandStep(let cmdID, let stepIdx, _):
+            guard let cmd = plugin.commands.first(where: { $0.identifier == cmdID }),
+                  stepIdx >= 0, stepIdx < cmd.steps.count else { return nil }
+            return cmd.steps[stepIdx].pattern
+        case .controlAck(let cid, _):
+            return plugin.control(withIdentifier: cid)?.write?.ackPattern
+        case .controlQuery(let cid, _):
+            return plugin.control(withIdentifier: cid)?.query?.replyPattern
+        case .controlActionStep(let cid, let stepIdx, _):
+            guard let ctl = plugin.control(withIdentifier: cid),
+                  stepIdx >= 0, stepIdx < ctl.actionSteps.count else { return nil }
+            return ctl.actionSteps[stepIdx].pattern
+        }
     }
 
     // MARK: - Loading Workflows
@@ -664,7 +708,8 @@ final class PluginStudioDocument {
 
     private func syncDefaultMockRXTarget() {
         let targets = availableRXTargets
-        if let current = mockRXTarget, targets.contains(current) {
+        if let current = mockRXTarget, let kept = targets.first(where: { $0.id == current.id }) {
+            mockRXTarget = kept
             return
         }
         mockRXTarget = targets.first

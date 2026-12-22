@@ -215,120 +215,242 @@ struct PluginStudioPreviewView: View {
 struct PluginStudioDryRunView: View {
     @Bindable var document: PluginStudioDocument
 
+    private static let codecGridColumns = Array(
+        repeating: GridItem(.flexible(), spacing: 6),
+        count: 3
+    )
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 mockHeadsetSection
-                Divider()
                 simulationAndCompilationSection
-                Divider()
                 mockRXSection
             }
-            .padding(12)
+            .padding(14)
         }
     }
 
-    // 1. Mock Headset Profile
-    private var mockHeadsetSection: some View {
+    // MARK: - Shared Card & Field Chrome
+
+    private func dryRunCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private func dryRunSubCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Mock Headset")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Spacer()
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private func dryRunSectionHeader<Trailing: View>(
+        _ title: LocalizedStringKey,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+            Spacer(minLength: 4)
+            trailing()
+        }
+    }
+
+    private func dryRunSectionHeader(_ title: LocalizedStringKey) -> some View {
+        dryRunSectionHeader(title) { EmptyView() }
+    }
+
+    private func labeledField<Content: View>(
+        _ label: LocalizedStringKey,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 1. Mock Headset Profile
+
+    private var mockHeadsetSection: some View {
+        dryRunCard {
+            dryRunSectionHeader("Mock Headset") {
                 deviceMatchBadge
             }
 
-            TextField(text: $document.mockDeviceName, prompt: Text(verbatim: "WH-1000XM5")) {
-                Text("Device name")
-            }
-            .textFieldStyle(.roundedBorder)
-            .controlSize(.small)
-
-            HStack(spacing: 6) {
-                TextField(text: $document.mockVendorIDHex, prompt: Text(verbatim: "VID 0x054C")) {
-                    EmptyView()
+            VStack(alignment: .leading, spacing: 8) {
+                labeledField("Device name") {
+                    TextField("", text: $document.mockDeviceName, prompt: Text(verbatim: "WH-1000XM5"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .accessibilityLabel(Text("Device name"))
                 }
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .font(.caption.monospaced())
 
-                TextField(text: $document.mockProductIDHex, prompt: Text(verbatim: "PID 0x0D58")) {
-                    EmptyView()
+                HStack(alignment: .top, spacing: 10) {
+                    labeledField("VID") {
+                        TextField("", text: $document.mockVendorIDHex, prompt: Text(verbatim: "0x054C"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .font(.caption.monospaced())
+                            .accessibilityLabel(Text("VID"))
+                    }
+
+                    labeledField("PID") {
+                        TextField("", text: $document.mockProductIDHex, prompt: Text(verbatim: "0x0D58"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .font(.caption.monospaced())
+                            .accessibilityLabel(Text("PID"))
+                    }
                 }
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .font(.caption.monospaced())
             }
 
-            // Offered codecs checkboxes
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Offered codecs")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                FlowLayout(spacing: 6) {
+            labeledField("Offered codecs") {
+                LazyVGrid(columns: Self.codecGridColumns, spacing: 6) {
                     ForEach(PluginStudioDocument.codecChoices, id: \.self) { codec in
-                        Toggle(isOn: Binding(
-                            get: { document.mockOfferedCodecs.contains(codec) },
-                            set: { on in
-                                if on { document.mockOfferedCodecs.insert(codec) } else { document.mockOfferedCodecs.remove(codec) }
+                        codecChip(codec)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    labeledField("In use") {
+                        Picker("", selection: $document.mockCodecInUse) {
+                            Text("None").tag("")
+                            ForEach(PluginStudioDocument.codecChoices, id: \.self) { codec in
+                                Text(verbatim: codec).tag(codec)
                             }
-                        )) {
-                            Text(verbatim: codec).font(.caption2)
                         }
-                        .toggleStyle(.checkbox)
-                        .controlSize(.mini)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel(Text("In use"))
+                    }
+
+                    labeledField("Link") {
+                        Picker("", selection: $document.mockThroughBlueBloom) {
+                            Text(verbatim: "Blue Bloom").tag(true)
+                            Text(verbatim: "macOS").tag(false)
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel(Text("Link"))
                     }
                 }
-            }
 
-            HStack(spacing: 8) {
-                Picker("In use", selection: $document.mockCodecInUse) {
-                    Text("None").tag("")
-                    ForEach(PluginStudioDocument.codecChoices, id: \.self) { codec in
-                        Text(verbatim: codec).tag(codec)
+                HStack(alignment: .top, spacing: 10) {
+                    labeledField("MTU") {
+                        Picker("", selection: $document.mockSimulatedMTU) {
+                            ForEach(PluginStudioDocument.mtuChoices, id: \.value) { choice in
+                                Text(verbatim: choice.localizedLabel).tag(choice.value)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel(Text("MTU"))
                     }
-                }
-                .controlSize(.small)
 
-                Picker("Link", selection: $document.mockThroughBlueBloom) {
-                    Text(verbatim: "Blue Bloom").tag(true)
-                    Text(verbatim: "macOS").tag(false)
-                }
-                .controlSize(.small)
-                .labelsHidden()
-                .frame(width: 96)
-            }
+                    labeledField("Sequence (seq)") {
+                        HStack(spacing: 6) {
+                            Text(verbatim: "\(document.mockSequence)")
+                                .font(.caption.monospacedDigit())
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(Color.primary.opacity(0.05))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                                )
 
-            HStack(spacing: 8) {
-                Picker("MTU", selection: $document.mockSimulatedMTU) {
-                    ForEach(PluginStudioDocument.mtuChoices, id: \.value) { choice in
-                        Text(verbatim: choice.label).tag(choice.value)
+                            Stepper("", value: Binding(
+                                get: { Int(document.mockSequence) },
+                                set: { document.mockSequence = UInt8(clamping: $0) }
+                            ), in: 0...255)
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .accessibilityLabel(Text("Sequence (seq)"))
+                        }
                     }
-                }
-                .controlSize(.small)
-
-                Spacer()
-
-                HStack(spacing: 4) {
-                    Text(verbatim: "seq")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                    Stepper(value: Binding(
-                        get: { Int(document.mockSequence) },
-                        set: { document.mockSequence = UInt8(clamping: $0) }
-                    ), in: 0...255) {
-                        Text(verbatim: "\(document.mockSequence)")
-                            .font(.caption.monospacedDigit())
-                            .frame(width: 24, alignment: .trailing)
-                    }
-                    .controlSize(.small)
                 }
             }
         }
+    }
+
+    private func codecChip(_ codec: String) -> some View {
+        let selected = document.mockOfferedCodecs.contains(codec)
+        return Button {
+            if selected {
+                document.mockOfferedCodecs.remove(codec)
+            } else {
+                document.mockOfferedCodecs.insert(codec)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                }
+                Text(verbatim: codec)
+                    .font(.caption.weight(selected ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        selected ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.10),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: codec))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -347,166 +469,302 @@ struct PluginStudioDryRunView: View {
         }
     }
 
-    // 2. Execution Plan & Compiled Frames
-    @ViewBuilder
+    // MARK: - 2. Execution Plan & Compiled Frames
+
     private var simulationAndCompilationSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Execution & Compiled TX")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+        dryRunCard {
+            dryRunSectionHeader("Execution & Compiled TX")
 
             if let sim = document.simulation, let comp = document.compilation {
-                // Commands
-                if !sim.commands.isEmpty {
-                    ForEach(Array(sim.commands.enumerated()), id: \.offset) { idx, cmdSim in
-                        let compiled = idx < comp.commands.count ? comp.commands[idx] : nil
-                        commandDryRunCard(sim: cmdSim, compiled: compiled)
-                    }
-                }
-
-                // Controls
-                if !comp.controls.isEmpty {
-                    ForEach(Array(comp.controls.enumerated()), id: \.offset) { idx, ctlComp in
-                        let ctlSim = idx < sim.controls.count ? sim.controls[idx] : nil
-                        controlDryRunCard(compiled: ctlComp, sim: ctlSim)
-                    }
-                }
-
                 if sim.commands.isEmpty && comp.controls.isEmpty {
-                    Text("No commands or controls to simulate.")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    emptyStatePlaceholder(
+                        symbol: "play.circle",
+                        title: "No commands or controls to simulate.",
+                        subtitle: nil
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(sim.commands.enumerated()), id: \.offset) { idx, cmdSim in
+                            let compiled = idx < comp.commands.count ? comp.commands[idx] : nil
+                            commandDryRunCard(sim: cmdSim, compiled: compiled)
+                        }
+
+                        ForEach(Array(comp.controls.enumerated()), id: \.offset) { idx, ctlComp in
+                            let ctlSim = idx < sim.controls.count ? sim.controls[idx] : nil
+                            controlDryRunCard(compiled: ctlComp, sim: ctlSim)
+                        }
+                    }
                 }
             } else {
-                Text("Fix validation errors to run offline simulation.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                emptyStatePlaceholder(
+                    symbol: "exclamationmark.triangle",
+                    symbolColor: .orange,
+                    title: "Fix validation errors to run offline simulation.",
+                    subtitle: nil
+                )
             }
         }
     }
 
-    private func commandDryRunCard(sim: HeadsetDryRunCommandSimulation, compiled: HeadsetDryRunCompiledCommand?) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(verbatim: sim.commandName.isEmpty ? PluginText.trigger(sim.trigger) : sim.commandName)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-                dispositionBadge(sim.disposition)
+    private func commandDryRunCard(
+        sim: HeadsetDryRunCommandSimulation,
+        compiled: HeadsetDryRunCompiledCommand?
+    ) -> some View {
+        dryRunSubCard {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: commandDisplayTitle(sim: sim, compiled: compiled))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    dispositionBadge(sim.disposition)
+                }
+
+                Text(verbatim: commandSubtitle(sim))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(verbatim: PluginText.trigger(sim.trigger) + (sim.reason.isEmpty ? "" : " · \(sim.reason)"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
 
             if sim.hasSuccessCondition {
-                HStack(spacing: 4) {
-                    Image(systemName: sim.successCurrentlyMet ? "checkmark.circle" : "clock")
+                HStack(spacing: 5) {
+                    Image(systemName: sim.successCurrentlyMet ? "checkmark.circle.fill" : "clock")
                         .font(.caption2)
                     Text(sim.successCurrentlyMet ? "Success condition currently met" : "Success condition not yet met")
-                        .font(.caption2)
+                        .font(.caption)
                 }
                 .foregroundStyle(sim.successCurrentlyMet ? .green : .secondary)
             }
 
-            if let compiled {
-                ForEach(Array(compiled.steps.enumerated()), id: \.offset) { _, step in
-                    compiledStepRow(step)
-                }
+            if let compiled, !compiled.steps.isEmpty {
+                compiledStepsTray(compiled.steps)
             }
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
     }
 
-    private func controlDryRunCard(compiled: HeadsetDryRunCompiledControl, sim: HeadsetDryRunControlSimulation?) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(verbatim: compiled.name)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-                if sim?.disposition == .overriddenByProvides {
-                    badge("Overridden", color: .orange)
-                } else if compiled.hasMTUWarning {
-                    badge("MTU!", color: .orange)
-                } else {
-                    Text(verbatim: HeadsetControl.name(of: compiled.kind))
-                        .font(.caption2.monospaced())
+    private func controlDryRunCard(
+        compiled: HeadsetDryRunCompiledControl,
+        sim: HeadsetDryRunControlSimulation?
+    ) -> some View {
+        let isNumeric = compiled.kind == .slider || compiled.kind == .stepper
+        return dryRunSubCard {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: compiled.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if sim?.disposition == .overriddenByProvides {
+                        badge("Overridden", color: .orange)
+                    } else if compiled.hasMTUWarning {
+                        badge("MTU!", color: .orange)
+                    } else {
+                        badge(verbatim: localizedControlKind(compiled.kind), color: .secondary)
+                    }
+                }
+
+                if let sim, sim.disposition == .overriddenByProvides,
+                   let reason = overriddenControlSubtitle(sim) {
+                    Text(verbatim: reason)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
             ForEach(Array(compiled.samples.enumerated()), id: \.offset) { _, sample in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "\(sample.label) (\(sample.formattedValue))")
-                        .font(.caption2.weight(.medium))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: localizedSampleTitle(sample, isNumeric: isNumeric))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                    ForEach(Array(sample.steps.enumerated()), id: \.offset) { _, step in
-                        compiledStepRow(step)
+                    if !sample.steps.isEmpty {
+                        compiledStepsTray(sample.steps)
                     }
                     if let err = sample.errorMessage, !err.isEmpty {
-                        Text(verbatim: err).font(.caption2).foregroundStyle(.red)
+                        Text(verbatim: err)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
                     }
                 }
             }
 
             if !compiled.querySteps.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Query")
-                        .font(.caption2.weight(.medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                    ForEach(Array(compiled.querySteps.enumerated()), id: \.offset) { _, step in
-                        compiledStepRow(step)
-                    }
+                    compiledStepsTray(compiled.querySteps)
                 }
             }
 
             if !compiled.actionSteps.isEmpty {
-                ForEach(Array(compiled.actionSteps.enumerated()), id: \.offset) { _, step in
-                    compiledStepRow(step)
-                }
+                compiledStepsTray(compiled.actionSteps)
+            }
+        }
+    }
+
+    private func compiledStepsTray(_ steps: [HeadsetDryRunCompiledStep]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                compiledStepRow(step)
             }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
     private func compiledStepRow(_ step: HeadsetDryRunCompiledStep) -> some View {
         switch step.kind {
         case .send:
-            HStack(alignment: .top, spacing: 4) {
-                Text(verbatim: "TX")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.blue)
-                Text(verbatim: step.hex ?? "")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 2)
-                if step.mtuStatus != .OK {
-                    Image(systemName: "exclamationmark.triangle.fill")
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    stepKindTag("TX", color: .blue)
+                    Text(verbatim: step.hex ?? "")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 2)
+                    if step.mtuStatus != .OK {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .help(step.mtuStatus == .exceedsHardLimit1024
+                                ? Text("Exceeds 1024 B hard limit")
+                                : Text("Exceeds simulated MTU"))
+                    }
+                }
+                if let err = step.errorMessage, !err.isEmpty {
+                    Text(verbatim: err)
                         .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .help(step.mtuStatus == .exceedsHardLimit1024 ? Text("Exceeds 1024 B hard limit") : Text("Exceeds simulated MTU"))
+                        .foregroundStyle(.red)
                 }
             }
         case .wait:
-            Text(verbatim: "WAIT \(HeadsetValueEncoding.key(forValue: step.seconds)) s")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                stepKindTag("WAIT", color: .secondary)
+                Text(verbatim: "\(HeadsetValueEncoding.key(forValue: step.seconds)) s")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
         case .expect:
-            Text(verbatim: "EXPECT \(step.pattern ?? "")")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                stepKindTag("EXPECT", color: .purple)
+                Text(verbatim: step.pattern ?? "")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         @unknown default:
             EmptyView()
         }
+    }
+
+    private func stepKindTag(_ label: String, color: Color) -> some View {
+        Text(verbatim: label)
+            .font(.caption2.weight(.semibold).monospaced())
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(color.opacity(0.14))
+            )
+            .fixedSize()
+    }
+
+    private func commandDisplayTitle(
+        sim: HeadsetDryRunCommandSimulation,
+        compiled: HeadsetDryRunCompiledCommand?
+    ) -> String {
+        if let compiledName = compiled?.name, !compiledName.isEmpty {
+            return compiledName
+        }
+        let rawTrigger = HeadsetCommand.name(of: sim.trigger)
+        if !sim.commandName.isEmpty, sim.commandName != rawTrigger {
+            return sim.commandName
+        }
+        return PluginText.trigger(sim.trigger)
+    }
+
+    private func commandSubtitle(_ sim: HeadsetDryRunCommandSimulation) -> String {
+        let triggerText = PluginText.trigger(sim.trigger)
+        switch sim.disposition {
+        case .willRun:
+            return triggerText
+        case .skippedByCondition:
+            if let condition = sim.conditionSummary, !condition.isEmpty {
+                return String(localized: "\(triggerText) · Condition not met: \(condition)")
+            }
+            return String(localized: "\(triggerText) · Condition not met")
+        case .overriddenByProvides:
+            let winner = (sim.winningPluginName?.isEmpty == false ? sim.winningPluginName : sim.winningPluginIdentifier) ?? ""
+            if !winner.isEmpty, let key = sim.providesKey, !key.isEmpty {
+                return String(localized: "\(triggerText) · Overridden by \(winner) (“\(key)”)")
+            }
+            if !winner.isEmpty {
+                return String(localized: "\(triggerText) · Overridden by \(winner)")
+            }
+            return String(localized: "\(triggerText) · Overridden by another plugin")
+        case .droppedDuplicateBytes:
+            if let dup = sim.duplicateTargetIdentifier, !dup.isEmpty {
+                return String(localized: "\(triggerText) · Duplicate of \(dup)")
+            }
+            return String(localized: "\(triggerText) · Duplicate bytes")
+        @unknown default:
+            return triggerText
+        }
+    }
+
+    private func overriddenControlSubtitle(_ sim: HeadsetDryRunControlSimulation) -> String? {
+        let winner = (sim.winningPluginName?.isEmpty == false ? sim.winningPluginName : sim.winningPluginIdentifier) ?? ""
+        if !winner.isEmpty, let key = sim.providesKey, !key.isEmpty {
+            return String(localized: "Overridden by \(winner) (“\(key)”)")
+        }
+        if !winner.isEmpty {
+            return String(localized: "Overridden by \(winner)")
+        }
+        return nil
+    }
+
+    private func localizedControlKind(_ kind: HeadsetControlKind) -> String {
+        switch kind {
+        case .toggle: return String(localized: "Switch")
+        case .choice: return String(localized: "Choice")
+        case .slider: return String(localized: "Slider")
+        case .stepper: return String(localized: "Stepper")
+        case .action: return String(localized: "Action Button")
+        @unknown default: return HeadsetControl.name(of: kind)
+        }
+    }
+
+    private func localizedSampleTitle(_ sample: HeadsetDryRunCompiledControlSample, isNumeric: Bool) -> String {
+        let label: String
+        if isNumeric {
+            switch sample.label {
+            case "Min": label = String(localized: "Min")
+            case "Mid": label = String(localized: "Mid")
+            case "Max": label = String(localized: "Max")
+            case "Sample": label = String(localized: "Sample")
+            default: label = sample.label
+            }
+        } else {
+            label = sample.label
+        }
+        if sample.formattedValue.isEmpty || label == sample.formattedValue {
+            return label
+        }
+        return "\(label) (\(sample.formattedValue))"
     }
 
     @ViewBuilder
@@ -520,48 +778,59 @@ struct PluginStudioDryRunView: View {
         }
     }
 
-    // 3. Mock RX Reply Tester
+    // MARK: - 3. Mock RX Reply Tester
+
     private var mockRXSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Mock RX Reply Tester")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+        dryRunCard {
+            dryRunSectionHeader("Mock RX Reply Tester")
 
             if document.availableRXTargets.isEmpty {
-                Text("Add an expect step, write ack, or control query to test mock RX replies.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+                emptyStatePlaceholder(
+                    symbol: "arrow.down.left.circle",
+                    title: "No RX test targets yet",
+                    subtitle: "Add an expect step, write ack, or control query to test mock RX replies."
+                )
             } else {
-                Picker("Target", selection: $document.mockRXTarget) {
-                    ForEach(document.availableRXTargets) { target in
-                        Text(verbatim: target.title).tag(Optional(target))
+                VStack(alignment: .leading, spacing: 10) {
+                    labeledField("Target") {
+                        Picker("", selection: $document.mockRXTarget) {
+                            ForEach(document.availableRXTargets) { target in
+                                Text(verbatim: target.title).tag(Optional(target))
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel(Text("Target"))
                     }
-                }
-                .controlSize(.small)
 
-                TextField(text: $document.mockRXHex, prompt: Text(verbatim: "5A 00 06 00 2B 2A 01 01 01 B5 EF")) {
-                    Text("RX Hex")
-                }
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11.5, design: .monospaced))
+                    labeledField("RX Hex") {
+                        TextField("", text: $document.mockRXHex, prompt: Text(verbatim: "5A 00 06 00 2B 2A 01 01 01 B5 EF"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .font(.caption.monospaced())
+                            .accessibilityLabel(Text("RX Hex"))
+                    }
 
-                if let result = document.mockRXResult {
-                    mockRXResultCard(result)
+                    if let result = document.mockRXResult {
+                        mockRXResultCard(result)
+                    }
                 }
             }
         }
     }
 
     private func mockRXResultCard(_ result: HeadsetDryRunReplyResult) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        dryRunSubCard {
+            HStack(alignment: .center, spacing: 6) {
                 rxOutcomeBadge(result.outcome)
-                Spacer()
+                Spacer(minLength: 4)
                 if result.hasRawInteger {
-                    Text(verbatim: "raw = \(result.rawInteger) (0x\(String(format: "%X", result.rawInteger)))")
-                        .font(.system(size: 10.5, design: .monospaced))
+                    let dec = String(result.rawInteger)
+                    let hex = String(format: "0x%X", result.rawInteger)
+                    Text("Raw: \(dec) (\(hex))")
+                        .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                 }
             }
@@ -576,17 +845,17 @@ struct PluginStudioDryRunView: View {
                 }
             }
 
-            if !result.detail.isEmpty {
-                Text(verbatim: result.detail)
-                    .font(.caption2)
+            if let detailText = localizedRXDetail(result), !detailText.isEmpty {
+                Text(verbatim: detailText)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Byte highlight strip showing matchedRange (green/orange) and fieldRange (blue)
+            // Byte highlight strip showing matchedRange (green/red) and fieldRange (blue)
             if let data = result.parsedBytes, !data.isEmpty {
                 let bytes = [UInt8](data)
-                FlowLayout(spacing: 3) {
+                FlowLayout(spacing: 4) {
                     ForEach(Array(bytes.enumerated()), id: \.offset) { idx, byte in
                         let inMatch = result.matchedRange.location != NSNotFound
                             && idx >= result.matchedRange.location
@@ -600,21 +869,113 @@ struct PluginStudioDryRunView: View {
                                 ? (result.outcome == .nack ? Color.red.opacity(0.20) : Color.green.opacity(0.20))
                                 : Color.primary.opacity(0.05)
                         Text(verbatim: String(format: "%02X", byte))
-                            .font(.system(size: 10.5, weight: inField ? .bold : .regular, design: .monospaced))
-                            .padding(.horizontal, 4)
+                            .font(.caption2.weight(inField ? .bold : .regular).monospaced())
+                            .padding(.horizontal, 4.5)
                             .padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 3).fill(bg))
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(bg))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 3)
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .strokeBorder(inField ? Color.blue : .clear, lineWidth: 1)
                             )
                     }
                 }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                )
             }
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+    }
+
+    private func localizedRXDetail(_ result: HeadsetDryRunReplyResult) -> String? {
+        switch result.outcome {
+        case .invalidHex:
+            return String(localized: "Input is not valid hexadecimal bytes.")
+        case .nack:
+            if let pattern = result.matchedPattern, !pattern.isEmpty {
+                return String(localized: "Matched refusal pattern “\(pattern)”.")
+            }
+            return String(localized: "Reply matched the refusal pattern.")
+        case .noMatch:
+            if let expected = document.expectedRXPattern(for: document.mockRXTarget), !expected.isEmpty {
+                return String(localized: "Did not match “\(expected)”.")
+            }
+            return String(localized: "Reply did not match the expected pattern.")
+        case .matched:
+            if let pattern = result.matchedPattern, !pattern.isEmpty {
+                return String(localized: "Matched “\(pattern)”.")
+            }
+            return nil
+        case .parseMismatch:
+            let raw = result.detail
+            if raw.contains("is not in the map") {
+                if result.hasRawInteger {
+                    let rawText = String(result.rawInteger)
+                    return String(localized: "Raw value \(rawText) is not in the value map.")
+                }
+                return String(localized: "Value read from the reply is not in the value map.")
+            }
+            if raw.contains("is outside ") {
+                if let rangePart = raw.components(separatedBy: "is outside ").last, !rangePart.isEmpty {
+                    return String(localized: "Decoded value is outside the allowed range (\(rangePart)).")
+                }
+                return String(localized: "Decoded value is outside the allowed range.")
+            }
+            if raw.contains("is none of the options") {
+                if result.hasRawInteger {
+                    let rawText = String(result.rawInteger)
+                    return String(localized: "Raw value \(rawText) does not match any option.")
+                }
+                return String(localized: "Value read from the reply does not match any option.")
+            }
+            if raw.hasPrefix("the answer has no ") || result.fieldRange.location == NSNotFound {
+                return String(localized: "Reply is too short for the configured value field.")
+            }
+            return String(localized: "Value could not be decoded from the reply.")
+        case .notApplicable:
+            switch result.detail {
+            case "control has no set ack pattern":
+                return String(localized: "This control has no write ACK pattern.")
+            case "control has no query":
+                return String(localized: "This control has no status query.")
+            case "step is not an expect step":
+                return String(localized: "Selected step is not an expect step.")
+            default:
+                return String(localized: "Selected target cannot be tested with a mock reply.")
+            }
+        @unknown default:
+            return nil
+        }
+    }
+
+    private func emptyStatePlaceholder(
+        symbol: String,
+        symbolColor: Color? = nil,
+        title: LocalizedStringKey,
+        subtitle: LocalizedStringKey?
+    ) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(symbolColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tertiary))
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+        .padding(.horizontal, 8)
     }
 
     @ViewBuilder
@@ -634,8 +995,8 @@ struct PluginStudioDryRunView: View {
         Text(text)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
             .background(Capsule().fill(color.opacity(0.14)))
             .fixedSize()
     }
@@ -644,8 +1005,8 @@ struct PluginStudioDryRunView: View {
         Text(verbatim: text)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
             .background(Capsule().fill(color.opacity(0.14)))
             .fixedSize()
     }
