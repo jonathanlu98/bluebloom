@@ -72,6 +72,39 @@ cc_binary(
     deps = ["//third_party/liblhdcv5:lhdcv5"],
 )
 
+# SSC decoder of samsung-ssc-encoder's own tests (BSD-3-Clause, see sscdec/LICENSE, sscdec/VERSION), used only to verify our bitstream
+cc_library(
+    name = "sscdec",
+    testonly = True,
+    srcs = glob(["sscdec/*.c"]),
+    hdrs = glob(["sscdec/*.h"]),
+    copts = [
+        "-O2",
+        "-w",
+    ],
+    includes = ["sscdec"],
+)
+
+# SSC test: the capability byte of Galaxy Buds → modes, configuration bytes and the sample rate A2DPSource picks → packets of every
+# mode and tier (size, RTP header, frames) → decode with sscdec → SNR; adaptive bitrate in simulated time. No Bluetooth; about 1 s.
+# bazel test //tools/codectest:ssc_codec or bazel run //tools/codectest:ssc_codec; exit code is 0 when everything passes
+objc_library(
+    name = "ssc_codec_lib",
+    testonly = True,
+    srcs = ["ssc_codec.m"],
+    linkopts = ["-ObjC"],
+    deps = [
+        ":sscdec",
+        "//Engine",
+    ],
+)
+
+cc_test(
+    name = "ssc_codec",
+    size = "small",
+    deps = [":ssc_codec_lib"],
+)
+
 # AAC round-trip test: AACEncoder encode, wrap in LATM → independently parse StreamMuxConfig, PayloadLengthInfo → cross-check with the system LATM parser →
 # decode with AudioConverter → SNR, bitrate, max AU, encode time. bazel run //tools/codectest:aac_roundtrip; exit code is 0 when everything passes.
 # AACEncoder.h/.m are symlinks into Engine/: compile these two files directly instead of depending on all of //Engine (Engine has no exports_files, so cross-package references are not visible)

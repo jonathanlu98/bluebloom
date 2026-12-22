@@ -751,6 +751,104 @@
         }
       }
     },
+    "%@ has its best quality at %@, so macOS resamples to it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ hat bei %@ die beste Qualität, daher rechnet macOS darauf um."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ has its best quality at %2$@, so macOS resamples to it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ofrece su mejor calidad a %@, así que macOS remuestrea a ese valor."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ offre sa meilleure qualité à %@, macOS rééchantillonne donc à cette valeur."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ は %@ で最も高音質になるため、macOS がこのレートにリサンプリングします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@은(는) %@에서 음질이 가장 좋아 macOS가 이 샘플률로 리샘플링합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 在 %@ 下音质最好，由 macOS 重采样到这个采样率。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 在 %@ 下音質最好，由 macOS 重新取樣到這個取樣率。"
+          }
+        }
+      }
+    },
+    "%@ has its best quality at this rate; macOS resamples the source to it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ hat bei dieser Rate die beste Qualität; macOS rechnet die Quelle darauf um."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ofrece su mejor calidad a este valor; macOS remuestrea la fuente a él."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ offre sa meilleure qualité à cette valeur ; macOS y rééchantillonne la source."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ はこのレートで最も高音質になるため、macOS が音源をこのレートにリサンプリングします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@은(는) 이 샘플률에서 음질이 가장 좋아 macOS가 음원을 이 샘플률로 리샘플링합니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 在这个采样率下音质最好，由 macOS 将音源重采样到这个采样率。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 在這個取樣率下音質最好，由 macOS 將音源重新取樣到這個取樣率。"
+          }
+        }
+      }
+    },
     "%@ is in a call through macOS": {
       "localizations": {
         "de": {
@@ -4818,48 +4916,48 @@
         }
       }
     },
-    "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": {
+    "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC, SSC or aptX). Otherwise macOS keeps them.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Automatisch: Blue Bloom übernimmt, wenn die Kopfhörer einen besseren Codec als macOS unterstützen (LDAC, LHDC oder aptX). Sonst bleiben sie bei macOS."
+            "value": "Automatisch: Blue Bloom übernimmt, wenn die Kopfhörer einen besseren Codec als macOS unterstützen (LDAC, LHDC, SSC oder aptX). Sonst bleiben sie bei macOS."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Automático: Blue Bloom se encarga cuando los auriculares admiten un códec mejor que macOS (LDAC, LHDC o aptX). Si no, macOS los mantiene."
+            "value": "Automático: Blue Bloom se encarga cuando los auriculares admiten un códec mejor que macOS (LDAC, LHDC, SSC o aptX). Si no, macOS los mantiene."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC ou aptX). Sinon, macOS le garde."
+            "value": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC, SSC ou aptX). Sinon, macOS le garde."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC、LHDC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。"
+            "value": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC、LHDC、SSC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "자동: 헤드폰이 macOS보다 좋은 코덱(LDAC, LHDC 또는 aptX)을 지원하면 Blue Bloom이 연결을 맡고, 그렇지 않으면 macOS가 계속 연결합니다."
+            "value": "자동: 헤드폰이 macOS보다 좋은 코덱(LDAC, LHDC, SSC 또는 aptX)을 지원하면 Blue Bloom이 연결을 맡고, 그렇지 않으면 macOS가 계속 연결합니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自动：耳机支持比 macOS 更好的编码（LDAC、LHDC 或 aptX）时由 Blue Bloom 接管，否则仍由 macOS 连接。"
+            "value": "自动：耳机支持比 macOS 更好的编码（LDAC、LHDC、SSC 或 aptX）时由 Blue Bloom 接管，否则仍由 macOS 连接。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "自動：耳機支援比 macOS 更好的編碼（LDAC、LHDC 或 aptX）時由 Blue Bloom 接管，否則仍由 macOS 連線。"
+            "value": "自動：耳機支援比 macOS 更好的編碼（LDAC、LHDC、SSC 或 aptX）時由 Blue Bloom 接管，否則仍由 macOS 連線。"
           }
         }
       }
@@ -12462,6 +12560,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "實驗性：輸出與 Android 的參考編碼器一致，在已試過的耳機上可以播放，但不同型號的韌體表現不一。如果無法正常使用，請在「優先順序」中關閉。"
+          }
+        }
+      }
+    },
+    "Experimental: tested with Galaxy Buds4 Pro only. The rates are for 96 kHz. If it doesn't work with your headphones, turn it off under Priority.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimentell: nur mit Galaxy Buds4 Pro getestet. Die Raten gelten für 96 kHz. Funktioniert er mit deinen Kopfhörern nicht, schalte ihn unter „Priorität“ aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimental: solo probado con Galaxy Buds4 Pro. Las tasas son para 96 kHz. Si no funciona con tus auriculares, desactívalo en Prioridad."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expérimental : testé uniquement avec les Galaxy Buds4 Pro. Les débits sont ceux à 96 kHz. S’il ne fonctionne pas avec votre casque, désactivez-le dans Priorité."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "試験的：Galaxy Buds4 Pro でのみテスト済みです。ビットレートは 96 kHz での値です。お使いのヘッドフォンで動作しない場合は、「優先順位」でオフにしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실험적: Galaxy Buds4 Pro에서만 테스트했습니다. 비트레이트는 96kHz 기준입니다. 사용 중인 헤드폰에서 작동하지 않으면 ‘우선순위’에서 끄세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验性：仅在 Galaxy Buds4 Pro 上测试过。码率为 96 kHz 时的数值。如果你的耳机无法使用，请在“优先级”中关闭。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實驗性：僅在 Galaxy Buds4 Pro 上測試過。位元率為 96 kHz 時的數值。如果你的耳機無法使用，請在「優先順序」中關閉它。"
           }
         }
       }

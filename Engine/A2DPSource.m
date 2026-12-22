@@ -2324,8 +2324,13 @@ static NSMutableDictionary<NSString *, HeadsetCommandReport *> *NotRunReports(NS
                 if (_useVirtualDevice && value.doubleValue != current && (deviceHeld || [_unsettableRates containsObject:value])) continue;
                 [reachable addObject:value];
             }
+            // A codec with a sample rate of its own (SSC) gets it unless the user fixed the rate. From rates, not reachable: when the
+            // device cannot be switched there, the capture source converts (configure)
+            double preferred = _options.fixedSampleRate ? 0 : [implementation preferredSampleRateAmong:rates capability:endpoint.codecElement];
             if (fixedRate) {
                 rate = [rates containsObject:@(current)] ? current : 0;
+            } else if (preferred) {
+                rate = preferred;
             } else {
                 rate = A2DPBestSampleRate(reachable, desired, NO);
                 // The virtual device is stuck at a rate this codec does not take (typically a player in exclusive mode playing a

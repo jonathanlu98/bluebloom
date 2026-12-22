@@ -10,6 +10,7 @@ The app ships the same information as `ThirdPartyNotices.txt` (Settings › Abou
 | [`liblhdcv5`](liblhdcv5) | C port of the AOSP LHDC V5 encoder | LHDC V5 encoder | Apache License 2.0 (`LICENSE`); FFT under BSD 3-Clause (`LICENSE.kissfft`) | [WillyBilly06/LHDC-V5-Encoder](https://github.com/WillyBilly06/LHDC-V5-Encoder) at `3f9d198` (2026-07-25), ported from AOSP `system/audio/codecs/lhdcv5` at `c77db46` |
 | [`sbc`](sbc) | SBC codec from AOSP `packages/modules/Bluetooth`, Broadcom Corporation | SBC encoder (the decoder is used by tests only) | Apache License 2.0 (`NOTICE`) | AOSP `system/embdrv/sbc` at `745ee92` (2025-03-17) |
 | [`libfreeaptx`](libfreeaptx) | libfreeaptx | aptX and aptX HD encoder | GNU LGPL 2.1 or later (`COPYING`) | [regularhunter/libfreeaptx](https://github.com/regularhunter/libfreeaptx) at `476e2d5` (2026-03-25) |
+| [`ssc`](ssc) | samsung-ssc-encoder, William Ho; parts from libopus 1.1, Xiph.Org Foundation | SSC encoder | BSD 3-Clause (`LICENSE`) | [WillyBilly06/samsung-ssc-encoder](https://github.com/WillyBilly06/samsung-ssc-encoder) at `94f1896` (2026-11-09) |
 
 ## libldac
 
@@ -39,10 +40,19 @@ The app ships the same information as `ThirdPartyNotices.txt` (Settings › Abou
 - `freeaptx.c`, `freeaptx.h` and `COPYING` are identical to the upstream commit above.
 - Blue Bloom links libfreeaptx statically. The complete source code of libfreeaptx as used in the build is in this directory; you may modify it and rebuild Blue Bloom from source to use your modified version.
 
+## ssc
+
+- Copyright (c) 2026 William Ho. BSD 3-Clause License. Parts are adapted from the CELT layer of libopus 1.1 (Copyright 2001–2011 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo), also BSD 3-Clause; see [`ssc/LICENSE`](ssc/LICENSE) for both.
+- Copied unmodified from upstream: `include/`, `src/`, `LICENSE`.
+- An independent encoder for the Samsung Scalable Codec, not Samsung code. According to its author, the format's tables (band layout, bit allocation) were worked out by studying Samsung's encoder, for interoperability.
+- The license covers copyright only. The patent grants `ssc/LICENSE` links to are the ones for Opus.
+
 ## Test-only code outside this directory
 
 [`tools/codectest/ldacdec`](../tools/codectest/ldacdec) contains the decoder part of [libldacdec](https://github.com/hegdi/libldacdec) (Copyright (c) 2021 Dirk Helbig, MIT License, see its `LICENSE`). It is used only by the codec tests to check the LDAC bitstream and is not part of the app.
 
+[`tools/codectest/sscdec`](../tools/codectest/sscdec) contains the SSC decoder that samsung-ssc-encoder ships for its own tests (BSD 3-Clause, see its `LICENSE` and `COPYING.opus`). It is used only by the codec tests to check the SSC bitstream and is not part of the app.
+
 ## Trademarks
 
-LDAC is a trademark of Sony Corporation. LHDC is a trademark of Savitech Corporation. aptX is a trademark of Qualcomm Technologies, Inc. Bluetooth is a registered trademark of Bluetooth SIG, Inc. Other names are trademarks of their respective owners. Blue Bloom is not affiliated with, endorsed by or certified by any of them.
+LDAC is a trademark of Sony Corporation. LHDC is a trademark of Savitech Corporation. aptX is a trademark of Qualcomm Technologies, Inc. Samsung and Galaxy Buds are trademarks of Samsung Electronics Co., Ltd. Bluetooth is a registered trademark of Bluetooth SIG, Inc. Other names are trademarks of their respective owners. Blue Bloom is not affiliated with, endorsed by or certified by any of them.

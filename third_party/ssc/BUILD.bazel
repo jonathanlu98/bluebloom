@@ -1,0 +1,21 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# License and version notes: third_party_notices in App/BUILD.bazel uses these to generate the ThirdPartyNotices.txt shipped with the app
+exports_files([
+    "LICENSE",
+    "VERSION",
+])
+
+# samsung-ssc-encoder (BSD-3-Clause, see LICENSE and VERSION): SSC encoder, adapted by its author from the CELT layer of libopus 1.1.
+# Encoder only; the decoder the tests use is in tools/codectest/sscdec
+cc_library(
+    name = "ssc",
+    srcs = glob([
+        "src/*.c",
+        "src/*.h",
+    ]),
+    hdrs = ["include/ssc_encoder.h"],
+    copts = ["-O2"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)

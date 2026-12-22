@@ -2,10 +2,10 @@
 # Generate ThirdPartyNotices.txt, the third-party notices shipped with the app: called at build time by third_party_notices in App/BUILD.bazel,
 # with the content taken from each library's own license, NOTICE and VERSION in third_party, so it matches the code actually compiled in.
 # Usage: make-notices.sh <output> LICENSE ldac/LICENSE ldac/NOTICE ldac/VERSION sbc/NOTICE sbc/VERSION freeaptx/COPYING freeaptx/VERSION
-#        lhdcv5/LICENSE.kissfft lhdcv5/VERSION
+#        lhdcv5/LICENSE.kissfft lhdcv5/VERSION ssc/LICENSE ssc/VERSION
 # The LHDC V5 encoder's LICENSE is the same Apache License 2.0 text as libldac's, so one copy is attached.
 set -euo pipefail
-out=$1 app_license=$2 ldac_license=$3 ldac_notice=$4 ldac_version=$5 sbc_notice=$6 sbc_version=$7 aptx_copying=$8 aptx_version=$9 lhdc_kissfft=${10} lhdc_version=${11}
+out=$1 app_license=$2 ldac_license=$3 ldac_notice=$4 ldac_version=$5 sbc_notice=$6 sbc_version=$7 aptx_copying=$8 aptx_version=$9 lhdc_kissfft=${10} lhdc_version=${11} ssc_license=${12} ssc_version=${13}
 rule='────────────────────────────────────────────────────────────'
 # Line 1 of VERSION is the library name, commit and date; line 2 (if present) is the source URL of that commit
 source_lines() {
@@ -21,6 +21,7 @@ source_lines() {
     print
     print "LDAC is a trademark of Sony Corporation. LHDC is a trademark of Savitech Corporation. aptX is a"
     print "trademark of Qualcomm Technologies, Inc. Bluetooth is a registered trademark of Bluetooth SIG, Inc."
+    print "Samsung and Galaxy Buds are trademarks of Samsung Electronics Co., Ltd."
     print "Other names are trademarks of their respective owners. Blue Bloom is not affiliated with, endorsed"
     print "by or certified by any of them."
     print; print $rule
@@ -39,6 +40,12 @@ source_lines() {
     print "Its FFT (src/lhdcv5_fft.c) is derived from KISS FFT, under the BSD 3-Clause License:"
     print
     cat $lhdc_kissfft
+    print; print $rule
+    print "samsung-ssc-encoder — SSC encoder"
+    print "Copyright (c) 2026 William Ho; parts adapted from libopus 1.1, Copyright 2001-2011 Xiph.Org and others"
+    source_lines $ssc_version
+    print "License: BSD 3-Clause License (full text and the notice of libopus below)"
+    print; cat $ssc_license
     print; print $rule
     print "SBC encoder — Android Open Source Project (packages/modules/Bluetooth)"
     print "Copyright 1999–2012 Broadcom Corporation"

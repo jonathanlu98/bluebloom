@@ -11,6 +11,7 @@ CodecID const CodecIDAptX = @"aptx";
 CodecID const CodecIDAptXHD = @"aptx-hd";
 CodecID const CodecIDLDAC = @"ldac";
 CodecID const CodecIDLHDCV5 = @"lhdc-v5";
+CodecID const CodecIDSSC = @"ssc";
 
 uint32_t A2DPReadLE32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -120,7 +121,9 @@ double A2DPBestSampleRate(NSArray<NSNumber *> *rates, double desired, BOOL stric
     return [rates containsObject:@48000] ? 48000 : rates.lastObject.doubleValue;
 }
 
-@implementation CodecPreset
+@implementation CodecPreset {
+    NSDictionary<NSNumber *, NSNumber *> *_kbpsBySampleRate;  // nil: by family (_kbps, _kbps44)
+}
 
 + (instancetype)presetWithID:(NSInteger)identifier kbps:(double)kbps kbps44:(double)kbps44 {
     CodecPreset *preset = [self new];
@@ -138,7 +141,22 @@ double A2DPBestSampleRate(NSArray<NSNumber *> *rates, double desired, BOOL stric
     return preset;
 }
 
++ (instancetype)presetWithID:(NSInteger)identifier kbpsBySampleRate:(NSDictionary<NSNumber *, NSNumber *> *)kbps {
+    double top = kbps[[kbps.allKeys valueForKeyPath:@"@max.self"]].doubleValue;
+    CodecPreset *preset = [self presetWithID:identifier kbps:top kbps44:top];
+    preset->_kbpsBySampleRate = [kbps copy];
+    return preset;
+}
+
++ (instancetype)adaptivePresetWithID:(NSInteger)identifier kbpsBySampleRate:(NSDictionary<NSNumber *, NSNumber *> *)kbps minimumKbps:(double)minimumKbps {
+    CodecPreset *preset = [self presetWithID:identifier kbpsBySampleRate:kbps];
+    preset->_adaptive = YES;
+    preset->_minimumKbps = minimumKbps;
+    return preset;
+}
+
 - (double)kbpsAtSampleRate:(double)rate {
+    if (_kbpsBySampleRate) return _kbpsBySampleRate[@(rate)] ? _kbpsBySampleRate[@(rate)].doubleValue : _kbps;
     return rate > 0 && fmod(rate, 44100) == 0 ? _kbps44 : _kbps;
 }
 
@@ -176,6 +194,7 @@ double A2DPBestSampleRate(NSArray<NSNumber *> *rates, double desired, BOOL stric
     copy.sbcAdaptive = _sbcAdaptive;
     copy.aacAdaptive = _aacAdaptive;
     copy.maxSampleRate = _maxSampleRate;
+    copy.fixedSampleRate = _fixedSampleRate;
     copy.deviceAddress = _deviceAddress;
     return copy;
 }
@@ -400,6 +419,10 @@ static NSMutableArray<Class> *gCodecClasses;
 
 - (NSArray<NSNumber *> *)sampleRatesInCapability:(NSData *)element {
     return @[];
+}
+
+- (double)preferredSampleRateAmong:(NSArray<NSNumber *> *)rates capability:(NSData *)element {
+    return 0;
 }
 
 - (CodecConfiguration *)configurationForCapability:(NSData *)element sampleRate:(double)rate options:(CodecOptions *)options {

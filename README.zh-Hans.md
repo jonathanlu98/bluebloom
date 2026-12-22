@@ -8,7 +8,7 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 
-Blue Bloom 是一款菜单栏 app，用耳机支持的最好编码把 Mac 的声音推到蓝牙耳机：**LDAC、LHDC V5、aptX HD、aptX、AAC 或 SBC**。macOS 自己只会用 AAC 或 SBC。
+Blue Bloom 是一款菜单栏 app，用耳机支持的最好编码把 Mac 的声音推到蓝牙耳机：**LDAC、LHDC V5、SSC、aptX HD、aptX、AAC 或 SBC**。macOS 自己只会用 AAC 或 SBC。
 
 <p align="center">
   <picture>
@@ -21,16 +21,16 @@ Blue Bloom 是一款菜单栏 app，用耳机支持的最好编码把 Mac 的声
 
 ## 功能
 
-- **更好的编码**：LDAC 最高 96 kHz / 24 位（330、660 或 990 kbps），LHDC V5 最高 96 kHz / 24 位（256 到 1000 kbps，实验性），aptX HD（24 位），aptX，最高 320 kbps 的 AAC，以及包括 SBC XQ（双声道，约 500 kbps）在内的 SBC。
-- **自适应码率**：蓝牙链路拥堵时，LDAC、LHDC V5、SBC、AAC 自动降码率，链路好转后再升回来。
+- **更好的编码**：LDAC 最高 96 kHz / 24 位（330、660 或 990 kbps），LHDC V5 最高 96 kHz / 24 位（256 到 1000 kbps，实验性），用于三星 Galaxy Buds 的 SSC 最高 96 kHz / 24 位（152、291 或 584 kbps，实验性），aptX HD（24 位），aptX，最高 320 kbps 的 AAC，以及包括 SBC XQ（双声道，约 500 kbps）在内的 SBC。
+- **自适应码率**：蓝牙链路拥堵时，LDAC、LHDC V5、SSC、SBC、AAC 自动降码率，链路好转后再升回来。
 - **Wi-Fi 共存与抗干扰**：自动识别 2.4 GHz Wi-Fi 并调整单包大小与恢复节奏；在**设置 › 高级 › Wi-Fi 干扰**里还提供可选的**推流时暂停隔空投送和隔空播放**开关，用于避免共用 Wi-Fi 与蓝牙射频的 Mac 因 AWDL 及 Wi-Fi Aware（`nan0`）发现突发造成的断音。
 - **蓝牙链路优先级与 BLE 鼠标共存**：**设置 › 高级 › 蓝牙链路 › 继承 macOS 的链路优先级**（默认开启）可在接管耳机时尽量保留高链路优先级；当 BLE 鼠标或触控板共用蓝牙射频时，SBC 与 aptX 会自动使用 2-DH3 短包并采用更慢的自适应码率恢复。
 - **耳机插件与 Plugin Studio**：支持格式 3 `.bbplugin` 插件，可在连接时自动下发指令（例如在 HUAWEI FreeBuds Pro 5 上解锁 LDAC），或直接在菜单栏控制降噪、均衡器、灯光等功能；内置可视化 **Plugin Studio**，支持实时预览与离线演练。详见 [`docs/plugins.md`](docs/plugins.md) 及 [`docs/plugins/`](docs/plugins) 中的示例插件。
-- **采样率跟随音乐**：Apple Music 播放时尽量用曲目的采样率（在编码支持的范围内），其他时候跟随输出设备。播放器把设备设成编码不支持的采样率时（比如 Roon 独占模式向 aptX 耳机播放 96 kHz 专辑），Blue Bloom 会转换到编码支持的最接近的采样率。
+- **采样率跟随音乐**：Apple Music 播放时尽量用曲目的采样率（在编码支持的范围内），其他时候跟随输出设备。播放器把设备设成编码不支持的采样率时（比如 Roon 独占模式向 aptX 耳机播放 96 kHz 专辑），Blue Bloom 会转换到编码支持的最接近的采样率。SSC 始终使用耳机支持的最好模式（Galaxy Buds4 Pro 为 96 kHz），因为它在 44.1 和 48 kHz 下的码率不到一半；在设置里固定采样率或限制最高采样率时以设置为准。
 - **音量和按键**：Mac 的音量直接调耳机自己的功放（AVRCP 绝对音量），耳机上的播放、暂停、切歌按键控制 Mac。对于不响应 AVRCP 按键的播放器，可在**设置 › 音频 › 播放**开启**将耳机按键用作媒体键**（默认关闭；需要授予辅助功能权限，按键会唤醒休眠显示器），通过系统媒体键控制播放与切歌。
 - **通话时使用耳机**：可在**设置 › 音频 › 播放**开启（默认关闭）。检测到麦克风被应用占用时，Blue Bloom 会自动暂停音乐并将耳机交回 macOS，通话结束约 5 秒后再接回并继续播放。
 - 菜单里显示耳机**电量**。
-- **自动模式**：只有耳机支持比 macOS 更好的编码（LDAC、LHDC 或 aptX）时才接管，否则留给 macOS。
+- **自动模式**：只有耳机支持比 macOS 更好的编码（LDAC、LHDC、SSC 或 aptX）时才接管，否则留给 macOS。
 - **检查更新**：支持每天自动检查一次 GitHub Releases 新版本（可在**设置 › 通用**关闭，也可在**设置 › 关于**手动检查）。
 - 界面支持英文、简体中文、繁体中文、日文、韩文、德文、法文、西班牙文。
 
@@ -117,4 +117,4 @@ bazel-bin/CLI/bluebloom codectest            # 不用耳机，用每种编码编
 
 Blue Bloom 以 [MIT 许可证](LICENSE)发布。其中包含的第三方代码各有自己的许可证（Apache 2.0、BSD 3-Clause 和 LGPL 2.1），详见 [`third_party/README.md`](third_party/README.md)。app 的**设置 › 关于**里有完整声明。
 
-LDAC 是 Sony Corporation 的商标。LHDC 是 Savitech Corporation 的商标。aptX 是 Qualcomm Technologies, Inc. 的商标。Bluetooth 是 Bluetooth SIG, Inc. 的注册商标。其他名称归各自所有者。Blue Bloom 与上述公司没有关联，也未获其认可或认证，按原样提供，不做任何担保。
+LDAC 是 Sony Corporation 的商标。LHDC 是 Savitech Corporation 的商标。aptX 是 Qualcomm Technologies, Inc. 的商标。Samsung 和 Galaxy Buds 是 Samsung Electronics Co., Ltd. 的商标。Bluetooth 是 Bluetooth SIG, Inc. 的注册商标。其他名称归各自所有者。Blue Bloom 与上述公司没有关联，也未获其认可或认证，按原样提供，不做任何担保。

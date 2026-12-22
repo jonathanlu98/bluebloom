@@ -2325,9 +2325,19 @@ final class AppModel {
         } else {
             let codec = Format.codecName(configuration.codec)
             let source = Format.kHz(sourceRate)
-            reason = String(localized: "\(codec) doesn't support \(source); macOS resamples the source to this rate.")
+            reason = codecPrefersStreamRate
+                ? String(localized: "\(codec) has its best quality at this rate; macOS resamples the source to it.")
+                : String(localized: "\(codec) doesn't support \(source); macOS resamples the source to this rate.")
         }
         return (configuration.sampleRate, sourceRate, reason)
+    }
+
+    // The codec streams at this rate because its best mode is there (A2DPCodec preferredSampleRate), not because the headphones don't take the source's rate
+    var codecPrefersStreamRate: Bool {
+        guard let configuration, let codec = A2DPCodec.codec(id: configuration.codec),
+              let remote = activeRecord?.codecs.first(where: { $0.codec == configuration.codec }) else { return false }
+        let rates = remote.sampleRates.filter { settings.maxSampleRate <= 0 || $0.doubleValue <= settings.maxSampleRate }
+        return codec.preferredSampleRate(among: rates, capability: remote.element) == configuration.sampleRate
     }
 
     // Follow source: the current Apple Music track's sample rate while it plays, otherwise 0; highest: the highest the codec supports; fixed: the user's choice.
@@ -2388,6 +2398,8 @@ final class AppModel {
         }
         updateSourceRate()
         controller?.desiredSampleRate = desiredSampleRate
+        // Whether the rate is fixed is part of the codec options (a codec with a sample rate of its own follows a fixed one)
+        if let address = settings.activeDevice { controller?.updateOptions(codecOptions(for: address)) }
     }
 
     private func musicFormatChanged(_ rate: Double, bits: Int) {

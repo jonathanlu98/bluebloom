@@ -178,7 +178,9 @@ struct CodecsPane: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: Self.presetFooter(presets))
-                        if codec.isExperimental {
+                        if codec.identifier == .ssc {
+                            Text("Experimental: tested with Galaxy Buds4 Pro only. The rates are for 96 kHz. If it doesn't work with your headphones, turn it off under Priority.")
+                        } else if codec.isExperimental {
                             Text("Experimental: matches Android's reference encoder and plays on the headphones tried so far, but firmware differs between models. If it doesn't work, turn it off under Priority.")
                         }
                     }
@@ -347,7 +349,7 @@ struct DevicesPane: View {
             Section {
                 Button("Open Bluetooth Settings…") { model.openBluetoothSettings() }
             } footer: {
-                Text("Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.")
+                Text("Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC, SSC or aptX). Otherwise macOS keeps them.")
                     .foregroundStyle(.secondary)
             }
         }
