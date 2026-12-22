@@ -260,3 +260,24 @@ cc_test(
     size = "small",
     deps = [":avdtp_signaling_lib"],
 )
+
+# RFCOMM result 913 recovery test: Engine/SDPLookup (request bytes, attribute parser on valid, truncated, damaged and random
+# answers, the client against a fake SDP server on a socketpair: continuation state in 2 and 3 parts as Focal Bathys answers,
+# 128-bit UUIDs, errors, limits, time limit, closing), HeadsetCommandRunner's one SDP query and one retry on result 913 for a
+# channel found by service, HeadsetCommandSender keeping one RFCOMM channel for several batches and closing it gracefully
+# before StreamController starts a session or completes a stop, and controls ready without onConnect reads during a call.
+# No Bluetooth involved; takes about 5 s. bazel test //tools/codectest:sdp_refresh or bazel run //tools/codectest:sdp_refresh;
+# exit code is 0 when everything passes. -ObjC keeps the codec classes A2DPSource registers in +load
+objc_library(
+    name = "sdp_refresh_lib",
+    testonly = True,
+    srcs = ["sdp_refresh.m"],
+    linkopts = ["-ObjC"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "sdp_refresh",
+    size = "small",
+    deps = [":sdp_refresh_lib"],
+)

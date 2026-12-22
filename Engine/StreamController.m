@@ -25,6 +25,7 @@ static const double kCommandRepeatGuardSeconds = 30;
     SourceTakeover _lastTakeover;
     BOOL _hadLink;              // The headphones were ready (linkReady) once while the app ran: the next time is a reconnection
     BOOL _systemLinkUp;         // The controls are on the macOS connection (systemLinkReady)
+    BOOL _launchWaiting;        // A session waits for HeadsetCommandSender to close its channel before it starts
 }
 
 - (instancetype)initWithDevice:(IOBluetoothDevice *)device virtualDevice:(BOOL)virtualDevice {
@@ -78,12 +79,17 @@ static const double kCommandRepeatGuardSeconds = 30;
 }
 
 - (void)systemLinkReady {
+    [self systemLinkReadyRunningOnConnect:YES];
+}
+
+- (void)systemLinkReadyRunningOnConnect:(BOOL)onConnect {
     // Once per macOS connection: called again while it lasts (the app's systemConnected retries) it would read and restore
     // the controls again. After systemLinkLost the next connection is ready again
     if (_session.canSendCommands || _systemLinkUp) return;
     _systemLinkUp = YES;
     _hadLink = YES;
-    [_controlChannel linkReady];
+    if (!onConnect) BBLog(@"Headset controls ready on the macOS connection, without reading them now");
+    [_controlChannel linkReadyRunningOnConnect:onConnect];
 }
 
 - (void)systemLinkLost {
@@ -151,8 +157,24 @@ static const double kCommandRepeatGuardSeconds = 30;
     [self launch];
 }
 
+// A session may take the link over (a forced disconnect) or grab the headphones' channels at any time once it starts: an RFCOMM
+// channel HeadsetCommandSender holds on them for the app (controls, buttons while macOS has them) is closed gracefully first,
+// and confirmed (a channel still open when the link is cut leaks the Bathys' single SPP slot: result 927 until it restarts).
+// Synchronous, no delay, when it holds none. Meanwhile batches wait (sendCommands) and further launches fold into this one
 - (void)launch {
-    if (!_running) return;
+    if (!_running || _launchWaiting) return;
+    _launchWaiting = YES;
+    __weak typeof(self) weakSelf = self;
+    [HeadsetCommandSender closeConnectionsToAddress:_device.addressString ?: @"" completion:^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_launchWaiting = NO;
+        [strongSelf launchSession];
+    }];
+}
+
+- (void)launchSession {
+    if (!_running || _session) return;
     BOOL requested = _connectRequested;
     _connectRequested = NO;
     A2DPSource *session = [[A2DPSource alloc] initWithDevice:_device mode:SourceModePlay rate:0 file:nil seconds:0 systemAudio:!_virtualDevice];
@@ -324,6 +346,7 @@ static const double kCommandRepeatGuardSeconds = 30;
 
 - (void)closeCommandLink {
     [_session closeCommandLink];
+    [HeadsetCommandSender closeConnectionsToAddress:_device.addressString ?: @"" completion:nil];
 }
 
 - (void)updateOptions:(CodecOptions *)options {
@@ -397,7 +420,8 @@ static const double kLaunchSettleSeconds = 2;
         }];
         return;
     }
-    BOOL gettingLink = session && _running && (_status == LinkStatusConnecting || BBTicksToSeconds(mach_absolute_time() - _launchTicks) < kLaunchSettleSeconds);
+    BOOL gettingLink = _running && ((session && (_status == LinkStatusConnecting || BBTicksToSeconds(mach_absolute_time() - _launchTicks) < kLaunchSettleSeconds)) ||
+                                    _launchWaiting);
     if (gettingLink && held < kCommandHoldSeconds) {
         if (held < 0.1) BBLog(@"Headset commands wait for the connection that is being set up");
         __weak typeof(self) weakSelf = self;
@@ -496,6 +520,11 @@ static const double kLaunchSettleSeconds = 2;
 - (void)stopAfterCommands:(NSArray<HeadsetCommand *> *)commands completion:(dispatch_block_t)completion {
     _connectRequested = NO;
     _skipPassiveWarmupNext = NO;
+    // Whoever waits for the stop (switching off, quitting, other headphones chosen) hears back only once no RFCOMM channel of
+    // HeadsetCommandSender is left open on these headphones either (at once when there is none)
+    NSString *address = _device.addressString ?: @"";
+    dispatch_block_t stopped = completion;
+    completion = ^{ [HeadsetCommandSender closeConnectionsToAddress:address completion:stopped]; };
     if (!_running) {
         // Stopping in progress (the session has not ended yet): call back once it ends; if already stopped, call back right away
         if (_session && completion) [_stopCompletions addObject:[completion copy]];

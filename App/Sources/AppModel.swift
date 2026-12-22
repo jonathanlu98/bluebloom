@@ -213,6 +213,9 @@ final class AppModel {
         LogFile.start()
         BBLogMessage("Blue Bloom \(Self.versionDescription) started on macOS \(Self.osVersion) (\(Self.osBuild)), \(Self.macModel)")
         MediaKeys.noteLaunch()
+        // Batches for headphones on macOS (controls read on connecting, a slider dragged) share one RFCOMM channel for a moment
+        // instead of opening and closing it each time (each close moves the Bathys' Serial Port record to another channel)
+        HeadsetCommandSender.linkIdleSeconds = HeadsetCommandSenderIdleSeconds
         microphoneWatcher.changeHandler = { [weak self] inUse in self?.microphoneChanged(inUse) }
         if settings.handOverForCalls { microphoneWatcher.start() }
         // The driver publishes the virtual device only while Blue Bloom runs (GitHub issue #3); it appears shortly after the first
@@ -233,7 +236,11 @@ final class AppModel {
         // Close any open RFCOMM command channel before macOS sleeps and drops the ACL, so headsets whose firmware leaks an
         // open SPP slot on forced ACL teardown (e.g. Focal Bathys GAIA) release it cleanly first
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.controller?.closeCommandLink() }
+            MainActor.assumeIsolated {
+                self?.controller?.closeCommandLink()
+                // Also the channels kept for headphones on macOS, of any pair
+                HeadsetCommandSender.closeAllConnections(completion: nil)
+            }
         }
         // The commands for waking run a little after it, once Bluetooth links are back
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1515,11 +1522,19 @@ final class AppModel {
     // connecting them, and "not run" then means "not connected yet": tried again a few times
     private func runSystemConnected(_ address: String, attempt: Int = 0) {
         // Controls are ready on the macOS connection too (linkReady); their commands run with those for systemConnected
+        // During a call macOS has the headphones only for the call: the controls stay usable by hand, but their onConnect reads
+        // (and the linkReady commands) are not sent mid-call; they run once Blue Bloom takes the headphones back
+        let inCall = callHandover != nil
         if attempt == 0, status == .system, settings.activeDevice == address, !Snapshot.isActive {
-            activeController?.systemLinkReady()
+            activeController?.systemLinkReady(runningOnConnect: !inCall)
             refreshControlLink()
         }
-        let commands = headsetCommands(for: address).filter { $0.trigger == .systemConnected || $0.trigger == .linkReady }
+        var commands = headsetCommands(for: address).filter { $0.trigger == .systemConnected || $0.trigger == .linkReady }
+        if inCall {
+            let skipped = commands.filter { $0.trigger == .linkReady }.count
+            if skipped > 0 { BBLogMessage("systemConnected during a call: not running \(skipped) linkReady headset command(s)") }
+            commands = commands.filter { $0.trigger != .linkReady }
+        }
         guard !commands.isEmpty, status == .system, settings.activeDevice == address, !Snapshot.isActive else { return }
         BBLogMessage("systemConnected: running \(commands.count) headset command(s) for \(address)")
         run(commands, on: address) { [weak self] outcomes in
@@ -1907,10 +1922,15 @@ final class AppModel {
         // Pause before closing the stream, so the song stops where it was heard in the headphones
         pausePlayback {
             self.leave(.appQuitting) {
-                self.restoreOutput(evenIfChosenByUser: true) {
-                    // The driver withdraws the device at once (unless the command-line tool is running too)
-                    VirtualDeviceKeepAlive.stop()
-                    done()
+                // No RFCOMM channel left open on any headphones when the process goes
+                HeadsetCommandSender.closeAllConnections {
+                    MainActor.assumeIsolated {
+                        self.restoreOutput(evenIfChosenByUser: true) {
+                            // The driver withdraws the device at once (unless the command-line tool is running too)
+                            VirtualDeviceKeepAlive.stop()
+                            done()
+                        }
+                    }
                 }
             }
         }

@@ -603,6 +603,17 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
                                 completion:(void (^)(uint8_t channel, NSString *_Nullable listed))completion;
 - (void)openRFCOMM:(NSUUID *)device channel:(uint8_t)channel handler:(RFCOMMOpenHandler)handler;
 - (void)closeRFCOMM:(NSUUID *)device channel:(uint8_t)channel;
+@optional
+// Asks the headphones themselves where the service is now (SDP over L2CAP PSM 1, SDPLookup.h), past bluetoothd's list that
+// is as old as the link: completion (main queue, once) with the RFCOMM channels of the service's records (nil when the query
+// failed) and what happened, for the log. Within SDPLookupDefaultTimeout, the PSM 1 channel closed before completion. Without
+// it a refused channel is not looked up over the air
+- (void)queryRFCOMMChannelsOverAirForServiceUUID:(nullable NSString *)uuidText device:(NSUUID *)device address:(NSString *)address
+                                      completion:(void (^)(NSArray<NSNumber *> *_Nullable channels, NSString *detail))completion;
+// Whether the headphones have a link to this Mac now, and their device as the session knows it, without blocking: completion
+// (main queue, once); services is what they list, for the log. Without it HeadsetCommandSender takes them as connected
+- (void)checkLinkForAddress:(NSString *)address
+                 completion:(void (^)(NSUUID *_Nullable device, BOOL connected, NSString *services))completion;
 @end
 
 @interface ClassicSession (HeadsetCommands) <HeadsetCommandTransport>
@@ -620,7 +631,7 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 - (instancetype)initWithSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address;
 // 0 while no channel is open
 @property (nonatomic, readonly) uint8_t channel;
-// YES while a channel is open or waiting for bluetoothd's RFCOMM close confirmation
+// YES while a channel is open, asked for and not answered yet, or waiting for bluetoothd's RFCOMM close confirmation
 @property (nonatomic, readonly) BOOL hasOpenChannel;
 @property (nonatomic, readonly, copy) NSString *address;
 // What fills {seq:u8} next: counts up per frame that has one, on this link
@@ -632,7 +643,8 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 // Gracefully closes any open RFCOMM channel and invokes completion once bluetoothd confirms the close (rfcommClosedHandler)
 // or timeoutSeconds elapses, whichever comes first. When no channel is open or closing, clears cached channels and invokes
 // completion synchronously (0 ms fast path). Concurrent calls while closing share the in-flight close without sending a
-// duplicate closeRFCOMM request
+// duplicate closeRFCOMM request. While an open request is unanswered it first waits for the answer (HeadsetCommandLink
+// waits at most 1 s for it), so a channel that opens just then is closed too and never left open under a forced disconnect
 - (void)closeWithTimeout:(double)timeoutSeconds completion:(nullable dispatch_block_t)completion;
 // The channel a service ("spp", or as HeadsetCommand.serviceUUID) was found on, while this link lasts; 0 when not looked up yet
 - (uint8_t)channelForService:(NSString *)service;
@@ -665,9 +677,38 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 
 @end
 
+// How long the app keeps a sender's channel after its last batch (HeadsetCommandSender linkIdleSeconds), and how long closing
+// it waits for bluetoothd to confirm
+extern const double HeadsetCommandSenderIdleSeconds;    // 2.5
+extern const double HeadsetCommandSenderCloseTimeout;   // 0.2
+
 // Runs commands outside a streaming session: on headphones connected to this Mac right now, whoever has their audio (Blue
 // Bloom or macOS). For the buttons in the app, the triggers that fire without a session, and `bluebloom send`.
+//
+// One sender per pair of headphones, on a Bluetooth session of its own, runs their batches one after another on one
+// HeadsetCommandLink: the controls' reads when the headphones connect and controls moved in quick succession share one RFCOMM
+// channel instead of opening and closing it for each batch (every close moves the Bathys' Serial Port record, see
+// HeadsetCommandLink). linkIdleSeconds after the last batch the channel is closed gracefully and the session ends.
+// Before anything forces the headphones' link down (Blue Bloom taking them over from macOS, stopping, sleep, quitting) the
+// owner calls closeConnectionsToAddress:completion: and waits for it: a channel still open when the ACL is cut leaks the
+// Bathys' single SPP slot (every later open closed with result 927 until the headphones are restarted). Main queue only
 @interface HeadsetCommandSender : NSObject
+
+// Seconds a sender keeps its channel and session after its last batch, for the next batch to reuse. 0 (the default) closes
+// them as soon as a batch is through, before its completion: for one-shot tools such as `bluebloom send`, which exit right
+// after. The app sets HeadsetCommandSenderIdleSeconds
+@property (class, nonatomic) double linkIdleSeconds;
+// Whether a sender for these headphones has an RFCOMM channel open, asked for, or closing
++ (BOOL)hasOpenChannelToAddress:(NSString *)address NS_SWIFT_NAME(hasOpenChannel(toAddress:));
+// Ends the sender of these headphones: the batch under way and those waiting are given up (reported not run,
+// notConnected), batches asked for until it is closed too, the RFCOMM channel is closed gracefully (DISC, then bluetoothd's
+// confirmation, at most HeadsetCommandSenderCloseTimeout after an unanswered open request has settled) and its session ends.
+// completion (main queue) once that is done: synchronously, at once, when there is no sender or it has no channel open,
+// asked for or closing (nothing to wait for, no delay added to connecting)
++ (void)closeConnectionsToAddress:(NSString *)address completion:(nullable dispatch_block_t)completion
+    NS_SWIFT_NAME(closeConnections(toAddress:completion:));
+// The same for every pair of headphones (before the Mac sleeps, before quitting)
++ (void)closeAllConnectionsWithCompletion:(nullable dispatch_block_t)completion NS_SWIFT_NAME(closeAllConnections(completion:));
 
 // address as IOBluetooth writes it ("aa-bb-cc-dd-ee-01") or with colons. state: for conditions (nil: commands with conditions
 // are not run). completion (main queue): outcomes by command identifier; every command is "not run" when the headphones are
