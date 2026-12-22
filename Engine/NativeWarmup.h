@@ -1,10 +1,10 @@
 // NativeWarmup: plays a moment of silence through macOS's own A2DP output for the headphones, right before their link is taken
-// over in place (the inherit-acl-priority experiment, GitHub issue #18).
+// over in place (A2DPSource.inheritACLPriority, on by default; GitHub issue #18).
 // bluetoothd raises the link's priority in the Bluetooth controller about 4 ms after Core Audio starts the headphones' output,
 // without waiting for the headphones to accept START, and lowers it again only when a regular AVDTP suspend succeeds, about 30 ms
 // after the output stops (read from bluetoothd of macOS 27.0 26A428 and its log on an Apple N1, 2026-12). A forced disconnect
 // closes the stream without a suspend, so one sent while the output is still running leaves the link raised for whoever uses
-// it next. Whether the controller keeps favoring it for our own channel is what the experiment is there to find out.
+// it next, our own channel included.
 // Hence the one rule: the forced disconnect goes out while the silence is still playing; stop only once macOS has let go.
 // The default output device is never changed, and the silence goes to the given device only.
 
@@ -14,7 +14,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSInteger, ACLWarmupState) {
-    ACLWarmupNone,       // Not attempted: the experiment is off, or the link was not taken over in place
+    ACLWarmupNone,       // Not attempted: inheritACLPriority is off, or the link was not taken over in place
     ACLWarmupSucceeded,  // Silence was playing when the forced disconnect was sent
     ACLWarmupSkipped,    // macOS had no music output for the headphones (or only their call device)
     ACLWarmupFailed,     // The output did not start or stopped by itself, or the link was lost afterwards

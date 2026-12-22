@@ -1,5 +1,4 @@
 #import "StreamController.h"
-#import "BBExperiments.h"
 #import "BBLog.h"
 #include <mach/mach_time.h>
 
@@ -34,9 +33,7 @@ static const double kCommandRepeatGuardSeconds = 30;
         _virtualDevice = virtualDevice;
         _status = LinkStatusStopped;
         _stopCompletions = [NSMutableArray array];
-        (void)[BBExperiments shared];  // Watches the defaults, and posts the notification, only once it exists
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(experimentsDidChange:)
-                                                   name:BBExperimentsDidChangeNotification object:nil];
+        _inheritACLPriority = YES;
         _healthMonitor = [[HeadsetHealthMonitor alloc] initWithClock:HeadsetMainQueueClock.sharedClock];
         __weak typeof(self) weakSelf = self;
         // Control operations go where buttons go: through the session when it has the headphones, otherwise on a connection
@@ -58,24 +55,16 @@ static const double kCommandRepeatGuardSeconds = 30;
     return self;
 }
 
-// Posted on whatever thread changed the switch
-- (void)experimentsDidChange:(NSNotification *)notification {
-    NSString *key = notification.userInfo[BBExperimentChangedKey];
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf experimentChanged:key]; });
-}
-
-- (void)experimentChanged:(NSString *)key {
+- (void)setInheritACLPriority:(BOOL)inheritACLPriority {
+    if (inheritACLPriority == _inheritACLPriority) return;
+    _inheritACLPriority = inheritACLPriority;
+    _session.inheritACLPriority = inheritACLPriority;
     if (!_running) return;
-    if ([key isEqualToString:BBExperimentShortPacketsKey]) {
-        [_session shortPacketsChanged];
-    } else if ([key isEqualToString:BBExperimentInheritACLPriorityKey]) {
-        // While waiting for the link (LinkStatusStandby), relinkWithReason: is a no-op: the passive session reads
-        // inheritACLPriority live and picks up the new setting when the headphones reconnect
-        _skipPassiveWarmupNext = NO;
-        BOOL on = [BBExperiments shared].inheritACLPriority;
-        [_session relinkWithReason:[NSString stringWithFormat:@"inherit-acl-priority turned %@, reconnecting the headphones on a new link", on ? @"on" : @"off"]];
-    }
+    // While waiting for the link (LinkStatusStandby), relinkWithReason: is a no-op: the passive session has just been given the
+    // new value and uses it when the headphones reconnect
+    _skipPassiveWarmupNext = NO;
+    [_session relinkWithReason:[NSString stringWithFormat:@"Inherit ACL priority turned %@, reconnecting the headphones on a new link",
+                                inheritACLPriority ? @"on" : @"off"]];
 }
 
 - (void)systemLinkReady {
@@ -185,6 +174,7 @@ static const double kCommandRepeatGuardSeconds = 30;
     session.relinking = requested && _relinkNext;
     _relinkNext = NO;
     session.skipPassiveWarmup = !requested && _skipPassiveWarmupNext;
+    session.inheritACLPriority = _inheritACLPriority;
     _skipPassiveWarmupNext = NO;
     _launchTicks = mach_absolute_time();
     if (_optionsProvider) session.options = _optionsProvider();

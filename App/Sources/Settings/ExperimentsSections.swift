@@ -10,8 +10,6 @@ import SwiftUI
 struct ExperimentsSections: View {
     @AppStorage(BBExperimentsVisibleKey) private var visible = false
     @AppStorage(BBExperimentSlowABRKey) private var slowABR = false
-    @AppStorage(BBExperimentInheritACLPriorityKey) private var inheritACLPriority = false
-    @AppStorage(BBExperimentShortPacketsKey) private var shortPackets = true
     @State private var revision = 0
 
     // Computed from the live @AppStorage bindings so toggling never sees a stale BBExperiments cache before
@@ -20,8 +18,6 @@ struct ExperimentsSections: View {
         _ = revision
         var names: [String] = []
         if slowABR { names.append("slow-abr") }
-        if inheritACLPriority { names.append("inherit-acl-priority") }
-        if !shortPackets { names.append("short-packets off") }
         let experiments = BBExperiments.shared
         if experiments.testSuspendAfterSeconds > 0 {
             names.append(String(format: "test-suspend (after %.0f s, resume after %.0f s)",
@@ -37,14 +33,6 @@ struct ExperimentsSections: View {
             Toggle(isOn: $slowABR) {
                 Text("Always use slow adaptive recovery")
                 Text("Raises the bitrate more slowly after a dropout. Automatic on 2.4 GHz Wi-Fi and with a Bluetooth LE mouse.")
-            }
-            Toggle(isOn: $inheritACLPriority) {
-                Text("Inherit the link priority from macOS")
-                Text("Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.")
-            }
-            Toggle(isOn: $shortPackets) {
-                Text("Short packets with a Bluetooth LE mouse")
-                Text("Sends SBC and aptX in shorter packets while a Bluetooth LE mouse or trackpad is connected. On by default; a change applies right away, without reconnecting.")
             }
             HStack {
                 Group {

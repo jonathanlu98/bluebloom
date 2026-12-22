@@ -25,6 +25,7 @@ enum SettingsKey {
     static let acceptedNotice = "AcceptedNotice"
     static let untestedSystemAllowed = "UntestedSystemAllowed"
     static let pauseAWDLWhileStreaming = "PauseAWDLWhileStreaming"
+    static let inheritACLPriority = "InheritACLPriority"
     static let checkForUpdatesAutomatically = "CheckForUpdatesAutomatically"
     static let skippedUpdateVersion = "SkippedUpdateVersion"
     static let lastUpdateCheck = "LastUpdateCheck"
@@ -96,6 +97,10 @@ final class AppSettings {
     var untestedSystemAllowed: Int { didSet { defaults.set(untestedSystemAllowed, forKey: SettingsKey.untestedSystemAllowed) } }
     // Temporarily keep awdl0 down while streaming via the optional privileged helper to prevent 2.4 GHz AWDL discovery stalls
     var pauseAWDLWhileStreaming: Bool { didSet { defaults.set(pauseAWDLWhileStreaming, forKey: SettingsKey.pauseAWDLWhileStreaming) } }
+    // Play a moment of silence through macOS before taking the headphones over, so their link keeps the high priority macOS gave
+    // it (A2DPSource.inheritACLPriority, GitHub issue #18). On by default. A new key, not the experiment's BBExpInheritACLPriority:
+    // testers who turned that experiment off again have it stored as false, and it now only counts as a retired experiment key
+    var inheritACLPriority: Bool { didSet { defaults.set(inheritACLPriority, forKey: SettingsKey.inheritACLPriority) } }
     // Automatically check GitHub Releases once every 24 hours
     var checkForUpdatesAutomatically: Bool { didSet { defaults.set(checkForUpdatesAutomatically, forKey: SettingsKey.checkForUpdatesAutomatically) } }
     // Version string (e.g. "1.2.0") the user chose to skip in the menu bar update banner
@@ -126,6 +131,7 @@ final class AppSettings {
             SettingsKey.volumeSync: true,
             SettingsKey.menuBarStyle: MenuBarStyle.icon.rawValue,
             SettingsKey.checkForUpdatesAutomatically: true,
+            SettingsKey.inheritACLPriority: true,
         ])
         enabled = defaults.bool(forKey: SettingsKey.enabled)
         activeDevice = defaults.string(forKey: SettingsKey.activeDevice)
@@ -157,6 +163,7 @@ final class AppSettings {
         acceptedNotice = defaults.integer(forKey: SettingsKey.acceptedNotice)
         untestedSystemAllowed = defaults.integer(forKey: SettingsKey.untestedSystemAllowed)
         pauseAWDLWhileStreaming = defaults.bool(forKey: SettingsKey.pauseAWDLWhileStreaming)
+        inheritACLPriority = defaults.bool(forKey: SettingsKey.inheritACLPriority)
         checkForUpdatesAutomatically = defaults.bool(forKey: SettingsKey.checkForUpdatesAutomatically)
         skippedUpdateVersion = defaults.string(forKey: SettingsKey.skippedUpdateVersion) ?? ""
         lastUpdateCheck = defaults.double(forKey: SettingsKey.lastUpdateCheck)

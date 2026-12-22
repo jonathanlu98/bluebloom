@@ -46,7 +46,7 @@ final class AppModel {
     private(set) var effectiveMTU: UInt16 = 0
     // Outgoing MTU of the media channel itself, before any cap
     private(set) var channelMTU: UInt16 = 0
-    // How the current (or last) session got the headphones' link, and the ACL priority warmup (BBExperiments inheritACLPriority)
+    // How the current (or last) session got the headphones' link, and the ACL priority warmup (settings.inheritACLPriority)
     private(set) var takeover = SourceTakeover()
     // Bluetooth controller chip, such as "Apple N1" or "BCM_4387", for diagnostics; read once in the background
     private(set) var bluetoothChipset = "unknown"
@@ -438,6 +438,8 @@ final class AppModel {
         controller.controlChannel.controls = headsetControls(for: address)
         attachControls(of: controller, address: address)
         controller.desiredSampleRate = desiredSampleRate
+        // Set before start, so it reconnects nothing
+        controller.inheritACLPriority = settings.inheritACLPriority
         controller.capabilitiesHandler = { [weak self] codecs in
             MainActor.assumeIsolated { self?.capabilitiesFound(codecs, address: address) ?? true }
         }
@@ -729,9 +731,8 @@ final class AppModel {
     // The codec to offer in the coexistence notice: SBC, the codec the engine caps at 2-DH3 packets (363 B) while a Bluetooth
     // LE pointer is connected, when these headphones support it and it is not disabled. Not AAC: one access unit per packet is
     // about 850-930 B at 320 kbps, longer than LDAC's packets, and capping it at 363 B would hold it near 120 kbps. nil while
-    // the stream already sends short packets (SBC, or aptX, also capped at 363 B), or the short-packets experiment is off
+    // the stream already sends short packets (SBC, or aptX, also capped at 363 B)
     var shortPacketCodec: CodecID? {
-        guard BBExperiments.shared.shortPackets else { return nil }
         guard let current = configuration?.codec, current != .sbc, current != .aptX, !shortPacketsActive else { return nil }
         guard availableCodecs.contains(.sbc), !settings.disabledCodecs.contains(.sbc) else { return nil }
         return .sbc
@@ -1667,6 +1668,15 @@ final class AppModel {
     func setButtonsAsMediaKeys(_ enabled: Bool) {
         settings.buttonsAsMediaKeys = enabled
         if enabled { MediaKeys.requestAccess(stillWanted: { [weak self] in self?.settings.buttonsAsMediaKeys == true }) }
+    }
+
+    // Turns "Inherit the link priority from macOS" on or off; a change reconnects the headphones if Blue Bloom has them, so it is
+    // tried on a new link (StreamController.inheritACLPriority)
+    func setInheritACLPriority(_ enabled: Bool) {
+        guard settings.inheritACLPriority != enabled else { return }
+        settings.inheritACLPriority = enabled
+        BBLogMessage("Inherit ACL priority turned \(enabled ? "on" : "off")")
+        controller?.inheritACLPriority = enabled
     }
 
     // Enables or disables automatic AWDL suppression while streaming; installs the privileged helper on demand when first enabled

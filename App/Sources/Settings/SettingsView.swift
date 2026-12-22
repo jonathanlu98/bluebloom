@@ -179,7 +179,7 @@ struct CodecsPane: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: Self.presetFooter(presets))
                         if codec.isExperimental {
-                            Text("Experimental: checked against the reference encoder, but not yet tested with real headphones. If it doesn't work, turn it off under Priority.")
+                            Text("Experimental: matches Android's reference encoder and plays on the headphones tried so far, but firmware differs between models. If it doesn't work, turn it off under Priority.")
                         }
                     }
                     .foregroundStyle(.secondary)
@@ -506,6 +506,14 @@ struct AdvancedPane: View {
                 Text("Wi-Fi Interference")
             }
             Section {
+                Toggle(isOn: Binding(get: { model.settings.inheritACLPriority }, set: { model.setInheritACLPriority($0) })) {
+                    Text("Inherit the link priority from macOS")
+                    Text("Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.")
+                }
+            } header: {
+                Text("Bluetooth Link")
+            }
+            Section {
                 HStack {
                     Text("Diagnostic log")
                     Spacer()
@@ -534,7 +542,7 @@ struct AdvancedPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(height: 540)
+        .frame(height: 600)
         .confirmationDialog(Text("Uninstall Blue Bloom?"), isPresented: $confirmUninstall) {
             Button("Uninstall", role: .destructive) { model.uninstall() }
         } message: {

@@ -2,8 +2,7 @@
 // themselves (powered on, or bluetoothd reconnecting after the link dropped) and grabs them then, once each time. It never retries on its own: after an attempt fails it reports why
 // (LinkStatusFailed, LinkStatusBusy, LinkStatusWaitingHeadset) and waits again. When a session hands the headphones back to macOS as decided by capabilitiesHandler, it stays in
 // LinkStatusSystem. Shared by the command-line serve and the menu bar app.
-// Follows two experiment switches while running (BBExperiments): short-packets applies to the stream in place,
-// inherit-acl-priority drops the link and connects again, so the change is tried on a new link.
+// A change of inheritACLPriority while running drops the link and connects again, so the change is tried on a new link.
 
 #import <Foundation/Foundation.h>
 #import <IOBluetooth/IOBluetooth.h>
@@ -79,6 +78,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)refreshCommandPlan;
 // Desired sample rate (the source track's sample rate or a value fixed by the user); 0 means unspecified
 @property (nonatomic) double desiredSampleRate;
+// See A2DPSource.inheritACLPriority; YES by default. Main queue. Given to every session, the current one included (a session
+// waiting for the headphones takes it on their next connection). A change while running drops the link of a session that has
+// the headphones and connects again (relinkWithReason:); setting the value it already has does nothing, so set it before
+// start without any reconnection
+@property (nonatomic) BOOL inheritACLPriority;
 
 // Information about the current session (see the A2DPSource properties of the same names)
 @property (nonatomic, readonly, nullable) CodecConfiguration *configuration;

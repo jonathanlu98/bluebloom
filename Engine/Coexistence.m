@@ -147,7 +147,7 @@ BOOL A2DPSlowRecoveryCached(void) {
 
 uint16_t A2DPEffectiveMTU(A2DPCodec *codec, CodecConfiguration *configuration, uint16_t outMTU, BOOL wifiOn24GHz, BOOL blePointer) {
     uint16_t mtu = [codec effectiveMTUForOutMTU:outMTU prefer2DH5:wifiOn24GHz];
-    if (!blePointer || !configuration || ![BBExperiments shared].shortPackets) return mtu;
+    if (!blePointer || !configuration) return mtu;
     uint16_t shortMTU = [codec shortPacketMTUForOutMTU:mtu configuration:configuration];
     return shortMTU > 0 && shortMTU < mtu ? shortMTU : mtu;
 }

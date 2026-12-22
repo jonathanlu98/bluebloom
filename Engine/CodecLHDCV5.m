@@ -13,7 +13,9 @@
 // the headphones' maximum (up to 1000) from 96 kHz, never goes below 256 kbps (240 at 44.1 kHz) or the headphones'
 // minimum, and starts at 500 (480). Every tier stays within the range the headphones declare and must fit one frame in a
 // packet. The library switches at the next frame boundary with an empty packet queue, so no packet mixes frame sizes.
-// Not yet tested with real headphones.
+// Experimental: byte-identical to the AOSP reference encoder (lhdcv5_conformance), its streams confirmed by an independent
+// decoder, and playing on the real headphones tried so far; how firmware of other brands and models takes it, the
+// intermediate tiers especially, is still being collected (GitHub issue #12).
 
 #import "A2DPCodec.h"
 #import "A2DPProtocol.h"

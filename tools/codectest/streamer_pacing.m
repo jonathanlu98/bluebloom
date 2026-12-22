@@ -24,10 +24,10 @@
 // at 44.1 kHz streaming 251-byte packets under the same holes; SBC switching between 1021 and 363 bytes while streaming (in
 // place, then by a replacement encoder) with the RTP sequence and timestamp continuous and the adaptive bitrate lockout kept;
 // a slow-recovery backoff cut to the normal maximum; and the write block buckets of MediaStreamer blockStats. The experiment
-// switches: short-packets turning that cap on and off (A2DPEffectiveMTU), inherit-acl-priority off by default, both stored,
-// announced and reset; and the silent warmup of the latter on a fake Core Audio: never on the headphones' call device, the
-// silence still playing when the takeover goes on, every failure reported once, and the IO proc removed exactly once. Slow recovery is
-// off for everything but the coexistence scenarios whatever the host's Wi-Fi band or experiment defaults (SetSlowRecovery).
+// switches: the 2-DH3 cap built in (A2DPEffectiveMTU, a leftover short-packets switch ignored), slow-abr stored, announced and
+// reset with the retired keys; A2DPSource and StreamController inheritACLPriority on by default, a change relinking only while
+// running, and its silent warmup on a fake Core Audio: never on the headphones' call device, the silence still playing when the
+// takeover goes on, every failure reported once, and the IO proc removed exactly once. Slow recovery is off for everything but the coexistence scenarios whatever the host's Wi-Fi band or experiment defaults (SetSlowRecovery).
 // The queue depth warm-up after a start (GitHub issue #19), in simulated time with adaptive SBC: held while the start backlog
 // drains, ended by the first depth of 0 after 1 s or at the 3 s limit, armed again on every start.
 // bazel run //tools/codectest:streamer_pacing (or bazel test); exit code is 0 when everything passes.
@@ -2220,6 +2220,10 @@ static int TestSbcMTUSwitch(void) {
 
 #pragma mark - Experiment switches and the ACL priority warmup (GitHub issue #18)
 
+// Defaults keys of the retired experiments, which BBExperiments resetAll still clears
+static NSString *const kRetiredInheritACLPriorityKey = @"BBExpInheritACLPriority";
+static NSString *const kRetiredShortPacketsKey = @"BBExpShortPackets";
+
 // A configuration from a codec's own full capabilities, as used for the stream
 static CodecConfiguration *FullConfiguration(CodecID identifier, double rate) {
     A2DPCodec *codec = [A2DPCodec codecWithID:identifier];
@@ -2231,54 +2235,52 @@ static int TestExperimentSwitches(void) {
     printf("experiment-switches\n");
     BBExperiments *experiments = [BBExperiments shared];
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults removeObjectForKey:BBExperimentShortPacketsKey];
-    [defaults removeObjectForKey:BBExperimentInheritACLPriorityKey];
     [BBExperiments resetAll];
-    EXPECT(!experiments.inheritACLPriority && experiments.shortPackets && experiments.activeCount == 0,
-           @"defaults: inherit-acl-priority off, short-packets on, nothing listed as changed (%@)", experiments.summary);
+    EXPECT(experiments.activeCount == 0, @"defaults: nothing listed as changed (%@)", experiments.summary);
 
-    NSMutableArray<NSString *> *changes = [NSMutableArray array];
-    id observer = [NSNotificationCenter.defaultCenter addObserverForName:BBExperimentsDidChangeNotification object:nil queue:nil
-                                                              usingBlock:^(NSNotification *note) { [changes addObject:note.userInfo[BBExperimentChangedKey]]; }];
+    // Short packets are built in: SBC and aptX always take the 2-DH3 cap with a Bluetooth LE pointer, whatever the host's defaults
     struct { CodecID codec; double rate; BOOL capped; } cases[] = {
         { CodecIDSBC, 48000, YES }, { CodecIDSBC, 44100, YES }, { CodecIDAptX, 48000, YES }, { CodecIDAptX, 44100, YES },
         { CodecIDLDAC, 48000, NO }, { CodecIDAAC, 48000, NO },
     };
-    for (int pass = 0; pass < 3; pass++) {
-        BOOL on = pass != 1;  // on, off, on again
-        experiments.shortPackets = on;
-        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-            A2DPCodec *codec = [A2DPCodec codecWithID:cases[i].codec];
-            CodecConfiguration *configuration = FullConfiguration(cases[i].codec, cases[i].rate);
-            for (int wifi24 = 0; wifi24 < 2; wifi24++) {
-                uint16_t usual = [codec effectiveMTUForOutMTU:kOutMTU prefer2DH5:wifi24];
-                uint16_t mouse = A2DPEffectiveMTU(codec, configuration, kOutMTU, wifi24, YES);
-                uint16_t alone = A2DPEffectiveMTU(codec, configuration, kOutMTU, wifi24, NO);
-                uint16_t wanted = on && cases[i].capped ? 363 : usual;
-                EXPECT(configuration && mouse == wanted && alone == usual, @"%@ %g kHz, %s Wi-Fi, short packets %s: MTU %u with a mouse (want %u), %u without (want %u)",
-                       cases[i].codec, cases[i].rate / 1000, wifi24 ? "2.4 GHz" : "5 GHz", on ? "on" : "off", mouse, wanted, alone, usual);
-            }
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        A2DPCodec *codec = [A2DPCodec codecWithID:cases[i].codec];
+        CodecConfiguration *configuration = FullConfiguration(cases[i].codec, cases[i].rate);
+        for (int wifi24 = 0; wifi24 < 2; wifi24++) {
+            uint16_t usual = [codec effectiveMTUForOutMTU:kOutMTU prefer2DH5:wifi24];
+            uint16_t mouse = A2DPEffectiveMTU(codec, configuration, kOutMTU, wifi24, YES);
+            uint16_t alone = A2DPEffectiveMTU(codec, configuration, kOutMTU, wifi24, NO);
+            uint16_t wanted = cases[i].capped ? 363 : usual;
+            EXPECT(configuration && mouse == wanted && alone == usual, @"%@ %g kHz, %s Wi-Fi: MTU %u with a mouse (want %u), %u without (want %u)",
+                   cases[i].codec, cases[i].rate / 1000, wifi24 ? "2.4 GHz" : "5 GHz", mouse, wanted, alone, usual);
         }
     }
-    EXPECT([changes isEqualToArray:(@[BBExperimentShortPacketsKey, BBExperimentShortPacketsKey])],
-           @"short-packets announced once per change, not when set to what it was (%lu)", (unsigned long)changes.count);
+    // A stored "off" left over from the short-packets experiment changes nothing now
+    [defaults setBool:NO forKey:kRetiredShortPacketsKey];
+    {
+        A2DPCodec *sbc = [A2DPCodec codecWithID:CodecIDSBC];
+        uint16_t mouse = A2DPEffectiveMTU(sbc, FullConfiguration(CodecIDSBC, 48000), kOutMTU, NO, YES);
+        EXPECT(mouse == 363, @"a leftover BBExpShortPackets=NO does not turn the 2-DH3 cap off (MTU %u)", mouse);
+    }
 
-    [changes removeAllObjects];
-    experiments.inheritACLPriority = YES;
-    EXPECT(experiments.inheritACLPriority && [defaults boolForKey:BBExperimentInheritACLPriorityKey], @"inherit-acl-priority turned on and stored");
-    experiments.shortPackets = NO;
-    EXPECT([defaults objectForKey:BBExperimentShortPacketsKey] && ![defaults boolForKey:BBExperimentShortPacketsKey], @"short-packets turned off and stored");
-    EXPECT([experiments.summary isEqualToString:@"inherit-acl-priority, short-packets off"] && experiments.activeCount == 2, @"summary lists both (%@)", experiments.summary);
-    // As the app's toggles and `defaults` do it: written to the defaults, not through the setters
-    [defaults setBool:NO forKey:BBExperimentInheritACLPriorityKey];
-    EXPECT(SpinUntil(1, ^BOOL { return !experiments.inheritACLPriority; }), @"a change written to the defaults is picked up");
-    experiments.inheritACLPriority = YES;
+    // Retired switches (inherit-acl-priority became a setting, short-packets built-in behavior): leftovers from earlier builds
+    // are neither listed nor announced, and resetAll clears them
+    NSMutableArray<NSString *> *changes = [NSMutableArray array];
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:BBExperimentsDidChangeNotification object:nil queue:nil
+                                                              usingBlock:^(NSNotification *note) { [changes addObject:note.userInfo[BBExperimentChangedKey]]; }];
+    [defaults setBool:YES forKey:kRetiredInheritACLPriorityKey];
+    [defaults setBool:NO forKey:kRetiredShortPacketsKey];
+    [defaults synchronize];
+    EXPECT(experiments.activeCount == 0 && [experiments.summary isEqualToString:@"none"],
+           @"retired switches are not listed as changed (%@)", experiments.summary);
+    experiments.slowABR = YES;
+    EXPECT(experiments.slowABR && [defaults boolForKey:BBExperimentSlowABRKey] && [experiments.summary isEqualToString:@"slow-abr"],
+           @"slow-abr turned on, stored and listed alone (%@)", experiments.summary);
     [changes removeAllObjects];
     [BBExperiments resetAll];
-    EXPECT(!experiments.inheritACLPriority && experiments.shortPackets && ![defaults objectForKey:BBExperimentInheritACLPriorityKey] &&
-           ![defaults objectForKey:BBExperimentShortPacketsKey], @"resetAll puts both back to their defaults");
-    EXPECT(changes.count == 2 && [changes containsObject:BBExperimentInheritACLPriorityKey] && [changes containsObject:BBExperimentShortPacketsKey],
-           @"resetAll announces both (%lu)", (unsigned long)changes.count);
+    EXPECT(!experiments.slowABR && ![defaults objectForKey:BBExperimentSlowABRKey] && ![defaults objectForKey:kRetiredInheritACLPriorityKey] &&
+           ![defaults objectForKey:kRetiredShortPacketsKey], @"resetAll clears slow-abr and the retired BBExpInheritACLPriority and BBExpShortPackets");
+    EXPECT([changes isEqualToArray:@[BBExperimentSlowABRKey]], @"resetAll announces only slow-abr (%@)", [changes componentsJoinedByString:@", "]);
     [NSNotificationCenter.defaultCenter removeObserver:observer];
     return failures;
 }
@@ -2632,6 +2634,9 @@ enum {
     TestSourceStateRacing = 3,
 };
 
+// inheritACLPriority of the next fake source (A2DPSource's own default is YES)
+static BOOL gFakeInheritACLPriority = YES;
+
 static A2DPSource *MakeFakeA2DPSource(FakeClassicSession **outSession, FakeAudioGuard **outGuard, NSUUID **outUUID,
                                       NSMutableArray<NSNumber *> *statuses) {
     FakeBTDevice *device = [FakeBTDevice new];
@@ -2639,6 +2644,7 @@ static A2DPSource *MakeFakeA2DPSource(FakeClassicSession **outSession, FakeAudio
     FakeAudioGuard *guard = [FakeAudioGuard new];
     NSUUID *uuid = [NSUUID UUID];
     A2DPSource *source = [[A2DPSource alloc] initWithDevice:(IOBluetoothDevice *)device mode:SourceModePlay rate:48000 file:nil seconds:0 systemAudio:NO];
+    source.inheritACLPriority = gFakeInheritACLPriority;
     NSMutableArray *raceSessions = GetObjectIvar(source, "_raceSessions");
     [raceSessions addObject:session];
     SetObjectIvar(source, "_audioGuard", guard);
@@ -2661,16 +2667,23 @@ static void QuietStopSource(A2DPSource *source) {
 
 static void NoOpA2DPSourceStart(id self, SEL _cmd) {}
 
+// Stands in for -[A2DPSource relinkWithReason:] to count the relinks StreamController asks for
+static NSUInteger gRelinkCalls;
+static NSString *gLastRelinkReason;
+static BOOL CountingRelink(id self, SEL _cmd, NSString *reason) {
+    gRelinkCalls++;
+    gLastRelinkReason = reason;
+    return YES;
+}
+
 static int TestPassiveWarmupStateMachine(void) {
     int failures = 0;
     printf("passive-warmup-state-machine\n");
-    BBExperiments *experiments = [BBExperiments shared];
-    BOOL originalInherit = experiments.inheritACLPriority;
     @try {
 
     // 1. Passive + inheritACLPriority ON + skipPassiveWarmup NO: 0 -> 2 sends no 40ms openChannel, enters system-first wait, resets timers
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -2745,7 +2758,7 @@ static int TestPassiveWarmupStateMachine(void) {
         NSUUID *uuid = nil;
         NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
 
-        experiments.inheritACLPriority = NO;
+        gFakeInheritACLPriority = NO;
         A2DPSource *offSource = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
         offSource.waitForLink = YES;
         session.linkState = 0;
@@ -2757,7 +2770,7 @@ static int TestPassiveWarmupStateMachine(void) {
                (long)offState, (unsigned long)session.openChannelCalls, session.lastOpenPSM);
         QuietStopSource(offSource);
 
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         A2DPSource *skipSource = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
         skipSource.waitForLink = YES;
         skipSource.skipPassiveWarmup = YES;
@@ -2774,7 +2787,7 @@ static int TestPassiveWarmupStateMachine(void) {
     // 3. Passive system-first 8 s timeout: no audio device -> no Force=1, fallback to direct race (ACLWarmupSkipped);
     //    HFP-only device -> takeOverInPlace (ACLWarmupSkipped)
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -2824,7 +2837,7 @@ static int TestPassiveWarmupStateMachine(void) {
 
     // 4. Passive system-first link drops back to 0 while waiting: cleanly returns to Standby without paging or stopping
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -2856,7 +2869,7 @@ static int TestPassiveWarmupStateMachine(void) {
     // 5. Passive in-place Force=1 drops ACL: no paging, marks passiveWarmupDroppedLink=YES + ACLWarmupFailed,
     //    and StreamController consumes skipPassiveWarmup once then clears it (also cleared on connectNow/relink/stop)
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -2941,7 +2954,7 @@ static int TestPassiveWarmupStateMachine(void) {
         NSUUID *uuid = nil;
         NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
 
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         // #2a: linkState == 2, HFP-only (hasDevice YES, hasMusic NO) -> waits for system music output instead of skipping warmup
         A2DPSource *gap2a = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
         session.linkState = 2;
@@ -3014,7 +3027,7 @@ static int TestPassiveWarmupStateMachine(void) {
         }
 
         // Zero regression when inheritACLPriority is OFF
-        experiments.inheritACLPriority = NO;
+        gFakeInheritACLPriority = NO;
         A2DPSource *offHfp = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
         session.linkState = 2;
         guard.hasDevice = YES;
@@ -3039,7 +3052,7 @@ static int TestPassiveWarmupStateMachine(void) {
     // 7. M2: Passive in-place takeover failure via restartRound sets passiveWarmupDroppedLink=YES and degrades next round once;
     //    non-in-place passive restartRound and normal user Stop do not set it
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -3112,7 +3125,7 @@ static int TestPassiveWarmupStateMachine(void) {
 
     // 8. m1: passiveSystemFirstTick throttles to 0.5 s even when initial linkState query fails (< 0)
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -3136,7 +3149,7 @@ static int TestPassiveWarmupStateMachine(void) {
 
     // 9. m2 & m3: XPC error (-1) and non-2 transient states in takeOverWhenSystemGone and waitForSystemConnection
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -3215,7 +3228,7 @@ static int TestPassiveWarmupStateMachine(void) {
 
     // 10. m4: peerConnectedHandler 0.3 s grace period when bluetoothd linkState is still 0, and immediate Standby once confirmed
     {
-        experiments.inheritACLPriority = YES;
+        gFakeInheritACLPriority = YES;
         FakeClassicSession *session = nil;
         FakeAudioGuard *guard = nil;
         NSUUID *uuid = nil;
@@ -3268,7 +3281,7 @@ static int TestPassiveWarmupStateMachine(void) {
         NSUUID *uuid = nil;
         NSMutableArray<NSNumber *> *statuses = [NSMutableArray array];
 
-        experiments.inheritACLPriority = NO;
+        gFakeInheritACLPriority = NO;
         A2DPSource *toggled = MakeFakeA2DPSource(&session, &guard, &uuid, statuses);
         toggled.waitForLink = YES;
         session.linkState = 0;
@@ -3279,8 +3292,9 @@ static int TestPassiveWarmupStateMachine(void) {
                @"legacy passive standby queued an openChannel request before OFF->ON toggle (opens=%lu)",
                (unsigned long)session.openChannelCalls);
 
-        // Dynamically toggle inheritACLPriority OFF -> ON on the same standby instance
-        experiments.inheritACLPriority = YES;
+        // Dynamically toggle inheritACLPriority OFF -> ON on the same standby instance (as StreamController hands it on)
+        gFakeInheritACLPriority = YES;
+        toggled.inheritACLPriority = YES;
         // 1) Stale refusal (454) must NOT trigger linkReady / Racing
         if (staleHandler) staleHandler(454, 0, 0, -1);
         NSInteger stateAfterStaleRefusal = *(NSInteger *)IvarAddress(toggled, "_state", "q");
@@ -3314,8 +3328,60 @@ static int TestPassiveWarmupStateMachine(void) {
         QuietStopSource(alreadyUp);
     }
 
+    // 12. StreamController.inheritACLPriority: YES by default and handed to every session; set before start (as AppModel injects
+    //     the setting) or to the value it already has, it relinks nothing; a change while running hands it to the current
+    //     session, clears _skipPassiveWarmupNext and relinks once; after stop it relinks nothing
+    {
+        Method startMethod = class_getInstanceMethod(A2DPSource.class, @selector(start));
+        IMP originalStart = method_setImplementation(startMethod, (IMP)NoOpA2DPSourceStart);
+        Method relinkMethod = class_getInstanceMethod(A2DPSource.class, @selector(relinkWithReason:));
+        IMP originalRelink = method_setImplementation(relinkMethod, (IMP)CountingRelink);
+        gRelinkCalls = 0;
+        gLastRelinkReason = nil;
+        @try {
+            A2DPSource *plain = [[A2DPSource alloc] initWithDevice:(IOBluetoothDevice *)[FakeBTDevice new] mode:SourceModePlay rate:48000
+                                                              file:nil seconds:0 systemAudio:NO];
+            FakeBTDevice *device = [FakeBTDevice new];
+            StreamController *controller = [[StreamController alloc] initWithDevice:(IOBluetoothDevice *)device virtualDevice:YES];
+            BOOL defaultsOn = plain.inheritACLPriority && controller.inheritACLPriority;
+            controller.inheritACLPriority = YES;
+            controller.inheritACLPriority = NO;
+            controller.inheritACLPriority = YES;
+            NSUInteger relinksBeforeStart = gRelinkCalls;
+            [controller start];
+            A2DPSource *first = GetObjectIvar(controller, "_session");
+            controller.inheritACLPriority = YES;
+            EXPECT(defaultsOn && relinksBeforeStart == 0 && first && first.inheritACLPriority && gRelinkCalls == 0,
+                   @"inheritACLPriority YES by default, handed to the session, no relink before start or for the same value (default=%d, relinks=%lu)",
+                   defaultsOn, (unsigned long)gRelinkCalls);
+
+            *(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B") = YES;
+            controller.inheritACLPriority = NO;
+            BOOL clearedOnChange = !*(BOOL *)IvarAddress(controller, "_skipPassiveWarmupNext", "B");
+            EXPECT(gRelinkCalls == 1 && clearedOnChange && !first.inheritACLPriority && [gLastRelinkReason containsString:@"turned off"],
+                   @"turning inheritACLPriority off while running relinks once, clears _skipPassiveWarmupNext and reaches the session (relinks=%lu, cleared=%d, session=%d)",
+                   (unsigned long)gRelinkCalls, clearedOnChange, first.inheritACLPriority);
+
+            NSUInteger generation = *(NSUInteger *)IvarAddress(controller, "_generation", "Q");
+            [controller session:generation endedWithCode:SourceExitRelink];
+            A2DPSource *relinked = GetObjectIvar(controller, "_session");
+            EXPECT(relinked && relinked != first && relinked.relinking && !relinked.inheritACLPriority,
+                   @"the session after the relink starts with inheritACLPriority off (relinking=%d, inherit=%d)",
+                   relinked.relinking, relinked.inheritACLPriority);
+
+            *(BOOL *)IvarAddress(relinked, "_tornDown", "B") = YES;
+            [controller stopWithCompletion:nil];
+            controller.inheritACLPriority = YES;
+            EXPECT(gRelinkCalls == 1 && controller.inheritACLPriority, @"a change after stop relinks nothing (relinks=%lu)", (unsigned long)gRelinkCalls);
+        } @finally {
+            method_setImplementation(relinkMethod, originalRelink);
+            method_setImplementation(startMethod, originalStart);
+            gLastRelinkReason = nil;
+        }
+    }
+
     } @finally {
-        experiments.inheritACLPriority = originalInherit;
+        gFakeInheritACLPriority = YES;
     }
     return failures;
 }
@@ -3596,7 +3662,7 @@ int main(void) {
         uint64_t began = mach_absolute_time();
         int failures = 0;
         // The experiments' stored values, put back at the end
-        NSArray<NSString *> *experimentKeys = @[BBExperimentSlowABRKey, BBExperimentInheritACLPriorityKey, BBExperimentShortPacketsKey];
+        NSArray<NSString *> *experimentKeys = @[BBExperimentSlowABRKey, kRetiredInheritACLPriorityKey, kRetiredShortPacketsKey];
         NSDictionary<NSString *, id> *storedExperiments = [[NSUserDefaults standardUserDefaults] dictionaryWithValuesForKeys:experimentKeys];
         printf("environment\n");
         failures += SetSlowRecovery(NO);

@@ -140,7 +140,7 @@ extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
 @property (nonatomic, readonly) NSInteger rank;        // Default priority, lower first
 // Clearly better than the AAC built into macOS: auto mode takes over when the headphones support it
 @property (nonatomic, readonly, getter=isPremium) BOOL premium;
-// Not yet verified with real headphones: the UI labels it Experimental; default NO
+// Not yet verified across enough real headphones and firmware: the UI labels it Experimental; default NO
 @property (nonatomic, readonly, getter=isExperimental) BOOL experimental;
 // Selectable bitrate tiers (adaptive tiers first, the rest from high to low); empty means no tiers (constant bitrate, or separate settings as with AAC and SBC)
 @property (nonatomic, readonly) NSArray<CodecPreset *> *presets;

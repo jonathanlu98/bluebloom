@@ -64,7 +64,7 @@ static const double kRoundTimeout = 6;
 // until macOS's audio devices for the headphones are gone: their unpublishing came in the same millisecond as macOS's AVDTP
 // signaling channel closing, and requests made before that got a fake signaling channel once (that teardown took 276 ms)
 static const double kTakeoverMaxWaitSeconds = 0.8;
-// With the inherit-acl-priority experiment, the warmup's silence goes on after the forced disconnect until macOS's audio devices
+// With inheritACLPriority on, the warmup's silence goes on after the forced disconnect until macOS's audio devices
 // for the headphones are gone, at most this long: by then bluetoothd is closing the stream (which takes 50–280 ms), and the
 // output stopping no longer makes it suspend the stream and lower the link's priority (NativeWarmup)
 static const double kWarmupReleaseSeconds = 0.3;
@@ -349,6 +349,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
         _options = [CodecOptions new];
         _useGetAllCapabilities = YES;
         _batteryPercent = -1;
+        _inheritACLPriority = YES;
     }
     return self;
 }
@@ -515,7 +516,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
 }
 
 - (BOOL)shouldUsePassiveSystemFirst {
-    return _passiveRound && !_passiveFallbackToRace && [BBExperiments shared].inheritACLPriority && !_skipPassiveWarmup;
+    return _passiveRound && !_passiveFallbackToRace && _inheritACLPriority && !_skipPassiveWarmup;
 }
 
 - (void)handlePeerConnected:(nullable NSUUID *)device {
@@ -592,7 +593,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
     _systemFirstRound = NO;
     if (systemFirst && pageDelay == 0) {
         int64_t linkState = [_raceSessions[0] linkStateForAddress:_address];
-        BOOL inheritPriority = [BBExperiments shared].inheritACLPriority;
+        BOOL inheritPriority = _inheritACLPriority;
         BOOL hasDevice = [_audioGuard systemHasHeadphonesDevice];
         BOOL hasMusic = hasDevice && [_audioGuard systemHasHeadphonesMusicOutput];
         if (linkState == 2 && hasDevice && !((_relinking || inheritPriority) && !hasMusic)) {
@@ -633,7 +634,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
 }
 
 // See kTakeoverMaxWaitSeconds. A link that goes down meanwhile falls back to paging (startRoundAfterDisconnect).
-// With the inherit-acl-priority experiment the forced disconnect waits for the warmup (NativeWarmup); whatever goes wrong with
+// With inheritACLPriority on, the forced disconnect waits for the warmup (NativeWarmup); whatever goes wrong with
 // the warmup, the takeover goes on as without it
 - (void)takeOverInPlace {
     _state = SourceStateReconnecting;
@@ -641,7 +642,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
     NSUInteger generation = ++_takeoverGeneration;
     [self releaseWarmup];
     _takeover = (SourceTakeover){ .method = SourceTakeoverInPlace, .warmup = ACLWarmupNone };
-    if (![BBExperiments shared].inheritACLPriority) {
+    if (!_inheritACLPriority) {
         [self forceSystemOffLink:generation];
         return;
     }
@@ -3074,8 +3075,8 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     if (coex == _bleHIDCoex) return NO;
     _bleHIDCoex = coex;
     if (coex) {
-        BBLog(@"Bluetooth LE pointer on the radio (%@): coexistence mode on (slow adaptive bitrate recovery, %@)", A2DPHIDCensusSummary(census),
-            [BBExperiments shared].shortPackets ? @"2-DH3 packets where the codec allows" : @"2-DH3 packets turned off by the experiment");
+        BBLog(@"Bluetooth LE pointer on the radio (%@): coexistence mode on (slow adaptive bitrate recovery, 2-DH3 packets where the codec allows)",
+              A2DPHIDCensusSummary(census));
     } else {
         BBLog(@"No Bluetooth LE pointer for %.0f s (%@): coexistence mode off", kA2DPBLEHIDCoexHoldSeconds, A2DPHIDCensusSummary(census));
     }
@@ -3091,11 +3092,6 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
 
 - (uint16_t)encoderMTUForConfiguration:(CodecConfiguration *)configuration {
     return A2DPEffectiveMTU(_codec, configuration, _media.outMTU, _wifi24GHz, _bleHIDCoex);
-}
-
-- (void)shortPacketsChanged {
-    if (_stopping) return;
-    [self applyEffectiveMTUIfNeeded:[BBExperiments shared].shortPackets ? @"Short packets turned on" : @"Short packets turned off"];
 }
 
 - (void)applyEffectiveMTUIfNeeded:(NSString *)reason {

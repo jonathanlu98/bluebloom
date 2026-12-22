@@ -43,8 +43,8 @@ NSString *A2DPHIDCensusSummary(A2DPHIDCensus census);
 BOOL A2DPSlowRecoveryCached(void);
 
 // Effective outgoing MTU for an encoder of this configuration on a media channel of outMTU: the codec's 2-DH5 cap on 2.4 GHz
-// Wi-Fi, then its 2-DH3 cap while a Bluetooth LE pointer shares the radio, unless the short-packets experiment is off. Never above
-// outMTU; the codec decides whether a cap applies
+// Wi-Fi, then its 2-DH3 cap while a Bluetooth LE pointer shares the radio. Never above outMTU; the codec decides whether a cap
+// applies
 uint16_t A2DPEffectiveMTU(A2DPCodec *codec, CodecConfiguration *_Nullable configuration, uint16_t outMTU, BOOL wifiOn24GHz, BOOL blePointer);
 
 NS_ASSUME_NONNULL_END
