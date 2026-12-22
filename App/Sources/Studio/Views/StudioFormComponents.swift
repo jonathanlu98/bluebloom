@@ -415,7 +415,7 @@ struct LocalizedDictionaryRows: View {
     @Binding var expanded: Bool
     var onChange: () -> Void
 
-    private static let commonLanguages = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es"]
+    private static let commonLanguages = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "fa"]
 
     var body: some View {
         if case .localized(let entries) = value {

@@ -23,6 +23,12 @@
             "value": "Complemento de Blue Bloom"
           }
         },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "افزونهٔ Blue Bloom"
+          }
+        },
         "fr": {
           "stringUnit": {
             "state": "translated",
@@ -77,6 +83,12 @@
             "value": "Blue Bloom lee la frecuencia de muestreo de la pista actual de Apple Music para ajustarse a ella, y pide permiso de administrador para instalar su dispositivo de audio virtual."
           }
         },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "برنامهٔ Blue Bloom نرخ نمونه‌برداری قطعهٔ در حال پخش در Apple Music را می‌خواند تا خود را با آن هماهنگ کند و برای نصب دستگاه صوتی مجازی خود، اجازهٔ مدیر را می‌خواهد."
+          }
+        },
         "fr": {
           "stringUnit": {
             "state": "translated",
@@ -129,6 +141,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Blue Bloom se conecta a tus auriculares Bluetooth para transmitir audio con códecs de alta calidad como LDAC y aptX."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "برنامهٔ Blue Bloom به هدفون بلوتوث شما وصل می‌شود تا صدا را با کدک‌های باکیفیتی مانند LDAC و aptX پخش کند."
           }
         },
         "fr": {

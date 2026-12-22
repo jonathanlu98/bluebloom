@@ -45,7 +45,7 @@ struct PluginActionButton: View {
                             .help(result.outcome == .OK ? Text("The headphones confirmed it") : Text("Sent; the headphones don't confirm this"))
                             .accessibilityLabel(Text(verbatim: PluginText.outcome(result.outcome)))
                     } else {
-                        Image(systemName: confirming ? "chevron.down" : "chevron.right")
+                        Image(systemName: confirming ? "chevron.down" : "chevron.forward")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.tertiary)
                             .accessibilityHidden(true)

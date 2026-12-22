@@ -14,7 +14,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "App/Resources/Localizable.xcstrings"
 TRANSLATIONS = ROOT / "tools/i18n/translations"
-LANGUAGES = ["zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es"]
+LANGUAGES = ["zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "fa"]
 PLACEHOLDER = re.compile(r"%(?:\d+\$)?@")
 
 

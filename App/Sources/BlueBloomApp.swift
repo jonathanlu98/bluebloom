@@ -7,6 +7,17 @@ import SwiftUI
 struct BlueBloomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    init() {
+        // macOS only lays an app out from right to left when AppleTextDirection is set; a right-to-left localization alone doesn't
+        // do it. Set in the argument domain, so nothing is saved: AppKit ignores it as a registered default (tested on macOS 27.3)
+        let language = Bundle.main.preferredLocalizations.first ?? "en"
+        if Locale.Language(identifier: language).characterDirection == .rightToLeft {
+            var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            arguments["AppleTextDirection"] = true
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        }
+    }
+
     var body: some Scene {
         MenuBarExtra {
             MenuContentView()

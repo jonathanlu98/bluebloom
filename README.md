@@ -30,7 +30,7 @@ Blue Bloom is a menu bar app that streams your Mac's audio to Bluetooth headphon
 - **Battery level** of the headphones in the menu.
 - **Automatic mode**: Blue Bloom takes over only when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.
 - **Update checks**: optionally checks GitHub Releases once a day (can be turned off in **Settings › General**, or triggered manually from **Settings › About**).
-- Available in English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German, French and Spanish.
+- Available in English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German, French, Spanish and Persian.
 
 ## Requirements
 

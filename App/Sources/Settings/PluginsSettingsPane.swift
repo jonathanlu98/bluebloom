@@ -419,7 +419,7 @@ private struct PluginRow: View {
             }
 
             Button(action: onDetails) {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
                     .frame(width: 14, height: 18)
