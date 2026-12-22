@@ -1,6 +1,8 @@
 // AVDTP signaling test, without headphones: Engine/AVDTPSignaling (cutting signals out of the stream, telling responses from the
 // peer's commands, the AVDTP version from SDP), then capability discovery of a real A2DPSource against a scripted peer on a
 // socketpair, replaying the Ruark MR1 (AVDTP 1.2), which refuses GET_ALL_CAPABILITIES with signal ID 0 (GitHub issue #19).
+// Then the reason a round ends with when no signaling channel was grabbed in time: from the link coming up, or from giving up
+// a fake signaling channel (issue #19, the MR1 again), on a source whose round state is set directly.
 // The source is never started, so nothing reaches bluetoothd.
 // bazel test //tools/codectest:avdtp_signaling; exit code is 0 when everything passes.
 
@@ -312,12 +314,92 @@ static void TestDiscovery(void) {
     ExpectLogged(log, @"Refusing the headphones' SET_CONFIGURATION with BAD_STATE (0x31); our stage: querying capabilities, awaiting the response to GET_ALL_CAPABILITIES (label 1)");
 }
 
+#pragma mark The round timeout after a fake signaling channel
+
+@interface A2DPSource (RoundTesting)
+- (void)signalTick;
+- (void)abandonSignal:(NSString *)reason;
+- (void)linkReady:(NSString *)reason;
+@end
+
+// Stands in for the session the source asks about the link: the link is up, and closing or cancelling does nothing
+@interface FakeRaceSession : NSObject
+@end
+
+@implementation FakeRaceSession
+- (int64_t)linkStateForAddress:(NSString *)address { return 2; }
+- (void)closeChannel:(NSUUID *)device psm:(uint16_t)psm {}
+- (void)cancelConnection:(NSUUID *)device {}
+@end
+
+static void *IvarPointer(id object, const char *name) {
+    return (uint8_t *)(__bridge void *)object + ivar_getOffset(RequiredIvar(object, name));
+}
+
+// Values of A2DPSource's private SourceState and kRaceRounds
+static const NSInteger kStateConnecting = 2, kStateRacing = 3, kStateSignalReady = 4;
+static const NSUInteger kLastRound = 4;
+
+// A source in the last round with the link up (nothing paged, nothing passive). Its round then times out on the next
+// signalTick: the reason ends the session, and the log is returned
+static A2DPSource *RoundSource(NSMutableString *log) {
+    BBLogSetSink(^(NSString *line) { [log appendFormat:@"%@\n", line]; });
+    A2DPSource *source = [[A2DPSource alloc] initWithDevice:Device(nil) mode:SourceModeProbe rate:0 file:nil seconds:0 systemAudio:NO];
+    source.terminationHandler = ^(int code) {};
+    object_setIvar(source, RequiredIvar(source, "_raceSessions"), [NSMutableArray arrayWithObject:[FakeRaceSession new]]);
+    *(NSUInteger *)IvarPointer(source, "_round") = kLastRound;
+    return source;
+}
+
+static void TimeOut(A2DPSource *source) {
+    *(uint64_t *)IvarPointer(source, "_roundDeadline") = 1;
+    [source signalTick];
+    BBLogSetSink(nil);
+}
+
+static void TestRoundTimeout(void) {
+    printf("Round timeout: from the link coming up, or from giving up a fake signaling channel\n");
+    NSString *fromLink = @"not grabbed within 6 s after the link came up";
+    NSString *fromFake = @"not grabbed within 6 s after giving up a fake signaling channel";
+
+    NSMutableString *log = [NSMutableString string];
+    A2DPSource *source = RoundSource(log);
+    *(NSInteger *)IvarPointer(source, "_state") = kStateConnecting;
+    [source linkReady:@"test"];
+    TimeOut(source);
+    EXPECT([log containsString:fromLink] && ![log containsString:fromFake], @"the link came up and nothing was grabbed: %@", fromLink);
+
+    log = [NSMutableString string];
+    source = RoundSource(log);
+    *(NSInteger *)IvarPointer(source, "_state") = kStateSignalReady;
+    [source abandonSignal:@"no response to DISCOVER within 1.5 s"];
+    BOOL retrying = *(BOOL *)IvarPointer(source, "_retryingAfterFakeSignal");
+    BOOL racing = *(NSInteger *)IvarPointer(source, "_state") == kStateRacing;
+    TimeOut(source);
+    EXPECT(retrying && racing && [log containsString:@"Gave up a fake signaling channel (no response to DISCOVER within 1.5 s), requesting another on the same link (1/1)"] &&
+           [log containsString:fromFake] && ![log containsString:fromLink],
+           @"a fake signaling channel was given up and the retry on the same link timed out: %@", fromFake);
+    EXPECT(!*(BOOL *)IvarPointer(source, "_retryingAfterFakeSignal"), @"cleared when the session stops");
+
+    log = [NSMutableString string];
+    source = RoundSource(log);
+    *(NSInteger *)IvarPointer(source, "_state") = kStateSignalReady;
+    [source abandonSignal:@"channel closed before DISCOVER"];
+    *(NSInteger *)IvarPointer(source, "_state") = kStateConnecting;
+    [source linkReady:@"test"];
+    BOOL cleared = !*(BOOL *)IvarPointer(source, "_retryingAfterFakeSignal");
+    TimeOut(source);
+    EXPECT(cleared && [log containsString:fromLink] && ![log containsString:fromFake],
+           @"a link coming up afterwards starts the time again from the link: %@", fromLink);
+}
+
 int main(void) {
     @autoreleasepool {
         TestMessageLength();
         TestClassification();
         TestVersion();
         TestDiscovery();
+        TestRoundTimeout();
         printf("%s (%d failed)\n", gFailures ? "FAIL" : "PASS", gFailures);
         return gFailures ? 1 : 0;
     }

@@ -26,6 +26,27 @@ typedef struct {
     int sendLowWaterBytes;        // SO_SNDLOWAT read back likewise
 } MediaStreamerBlockStats;
 
+// The queue depth adaptive bitrate is told about after a start (and every resume from pause). What queues up then is not a
+// slow link: writes block until the headphones start consuming (Bathys: about 0.53 s after START), and live capture piles up
+// meanwhile and then drains at only 0.15 s per second (catch-up pacing). So the depth is reported as 0 for 1 s after the start
+// and, when waitForDrain (live capture), until a depth of 0 has been measured once after a packet went out, but no longer than
+// 3 s after the start: a queue still backed up then is congestion and goes through as it is. Plain C, no lock or allocation:
+// the media thread runs it on every adaptive bitrate tick. Exposed for tools/codectest/streamer_pacing
+typedef struct MediaStreamerDepthWarmup {
+    double startedAt;       // elapsed seconds of the start
+    double holdUntil;       // depth 0 before this, whatever the queue holds
+    double limit;           // the warm-up ends here at the latest
+    BOOL waitsForDrain;     // still waiting for the start backlog to drain once
+    double endedAt;         // elapsed seconds when depths started going through; -1 while the warm-up lasts
+    NSUInteger depthAtEnd;  // the depth that ended it: 0 when the backlog drained, else what went through at the limit
+} MediaStreamerDepthWarmup;
+
+FOUNDATION_EXPORT MediaStreamerDepthWarmup MediaStreamerDepthWarmupBegin(double startElapsed, BOOL waitForDrain);
+// The depth to report at elapsed for the measured depth. drainMeasurable: a 0 shows the backlog drained (live capture: a packet
+// went out, before that the capture backlog is not counted)
+FOUNDATION_EXPORT NSUInteger MediaStreamerDepthWarmupFilter(MediaStreamerDepthWarmup *warmup, double elapsed, NSUInteger depth,
+                                                            BOOL drainMeasurable);
+
 @interface MediaStreamer : NSObject
 // Called when the source runs out (test tone, file)
 @property (nonatomic, copy, nullable) void (^finishedHandler)(void);

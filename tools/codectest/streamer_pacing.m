@@ -28,6 +28,8 @@
 // announced and reset; and the silent warmup of the latter on a fake Core Audio: never on the headphones' call device, the
 // silence still playing when the takeover goes on, every failure reported once, and the IO proc removed exactly once. Slow recovery is
 // off for everything but the coexistence scenarios whatever the host's Wi-Fi band or experiment defaults (SetSlowRecovery).
+// The queue depth warm-up after a start (GitHub issue #19), in simulated time with adaptive SBC: held while the start backlog
+// drains, ended by the first depth of 0 after 1 s or at the 3 s limit, armed again on every start.
 // bazel run //tools/codectest:streamer_pacing (or bazel test); exit code is 0 when everything passes.
 // STREAMER_TEST_VERBOSE=1 also prints the engine log; STREAMER_TEST_ONLY=<substring> runs only matching scenarios.
 //
@@ -3318,6 +3320,209 @@ static int TestPassiveWarmupStateMachine(void) {
     return failures;
 }
 
+#pragma mark - Queue depth warm-up after a start (GitHub issue #19)
+
+// Capture queue above its normal cadence after START, in packets, the way the headphones in issue #19 make it build up: writes
+// block for the first blockSeconds while the headphones fill their buffer, the queue peaks at peakSeconds then (Bathys: 117-181
+// ms with the pre-START backlog dropped, SystemAudioSource dropBacklog) and drains at catch-up pace, 0.15 s per second
+// (kPaceCatchUpRate 1.15). congestedFrom >= 0: from then on the link takes nothing and the queue stays at peakSeconds.
+// Packets of adaptive SBC at 44.1 kHz: 5 frames of 128 samples (14.5 ms) in a 1021-byte packet
+static const double kWarmupPacketSeconds = 640.0 / 44100;
+
+static NSUInteger StartBacklogDepth(double t, double blockSeconds, double peakSeconds, double congestedFrom) {
+    double queued;
+    if (congestedFrom >= 0 && t >= congestedFrom) {
+        queued = peakSeconds;
+    } else if (t < blockSeconds) {
+        queued = peakSeconds * t / blockSeconds;
+    } else {
+        queued = MAX(0, peakSeconds - 0.15 * (t - blockSeconds));
+    }
+    return (NSUInteger)(queued / kWarmupPacketSeconds);
+}
+
+typedef struct {
+    double endedAt, depthAtEnd;
+    NSUInteger heldDepth;      // highest measured depth reported as 0 before the warm-up ended
+    NSUInteger reportedBefore; // highest depth reported before the warm-up ended (must be 0)
+    BOOL passedThrough;        // every report after the end is the measured depth
+    double lowestKbps, firstDropAt;
+} WarmupRun;
+
+// One stream from startAt to endAt on 2 ms adaptive bitrate ticks, as MediaStreamer pump drives it, with the measured depth
+// from depthAt and the first packet out at the first tick. Simulated time
+static WarmupRun RunWarmup(id<A2DPEncoder> encoder, double startAt, double endAt, BOOL waitForDrain, NSUInteger (^depthAt)(double t)) {
+    const double dt = 0.002;
+    WarmupRun run = { .lowestKbps = encoder.bitrateKbps, .firstDropAt = -1, .passedThrough = YES };
+    double startKbps = encoder.bitrateKbps;
+    MediaStreamerDepthWarmup warmup = MediaStreamerDepthWarmupBegin(startAt, waitForDrain);
+    long ticks = lround((endAt - startAt) / dt);
+    for (long n = 1; n <= ticks; n++) {
+        double elapsed = startAt + n * dt;
+        NSUInteger measured = depthAt(n * dt);
+        BOOL wasWarm = warmup.endedAt < 0;
+        NSUInteger reported = MediaStreamerDepthWarmupFilter(&warmup, elapsed, measured, YES);
+        if (wasWarm && warmup.endedAt < 0) {
+            run.heldDepth = MAX(run.heldDepth, measured);
+            run.reportedBefore = MAX(run.reportedBefore, reported);
+        } else if (reported != measured) {
+            run.passedThrough = NO;
+        }
+        [encoder tickAdaptiveBitrate:dt queueDepth:reported];
+        if (encoder.bitrateKbps < startKbps && run.firstDropAt < 0) run.firstDropAt = elapsed;
+        run.lowestKbps = MIN(run.lowestKbps, encoder.bitrateKbps);
+    }
+    run.endedAt = warmup.endedAt;
+    run.depthAtEnd = warmup.depthAtEnd;
+    return run;
+}
+
+// The first tick at or after from where depthAt reads 0 (-1 never before until)
+static double FirstDrained(double from, double until, NSUInteger (^depthAt)(double t)) {
+    const double dt = 0.002;
+    for (long n = lround(from / dt); n * dt < until; n++) {
+        if (depthAt(n * dt) == 0) return n * dt;
+    }
+    return -1;
+}
+
+// Adaptive SBC XQ at 44.1 kHz, as on the Ruark MR1 in issue #19 (top tier 507 kbps)
+static id<A2DPEncoder> MakeWarmupSbcEncoder(NSString *key) {
+    A2DPCodec *codec = [A2DPCodec codecWithID:CodecIDSBC];
+    CodecOptions *options = [CodecOptions new];
+    options.deviceAddress = key;
+    options.sbcXQ = YES;
+    options.sbcAdaptive = YES;
+    CodecConfiguration *configuration = [codec configurationForCapability:codec.fullCapabilityElement sampleRate:44100 options:options];
+    NSString *error = nil;
+    id<A2DPEncoder> encoder = configuration ? [codec encoderForConfiguration:configuration outMTU:kOutMTU options:options error:&error] : nil;
+    return [encoder respondsToSelector:@selector(tickAdaptiveBitrate:queueDepth:)] ? encoder : nil;
+}
+
+// MediaStreamerDepthWarmup with adaptive SBC (BitrateAdapter) at 44.1 kHz, in simulated time:
+// 1. Writes block 0.5 s after START and the queue drains at 1.15x: still 7 packets at 1 s, which with the former fixed 1 s
+//    warm-up dropped 507 -> 364 kbps at once and 298 half a second later (issue #19). Now nothing is reported until the queue
+//    has drained, the warm-up ends at the first depth of 0 after 1 s, and every depth after that goes through as measured.
+//    A 0 before any packet went out does not end it
+// 2. The queue never drains (congestion from the start): the warm-up ends at the 3 s limit and adaptive bitrate steps down
+//    at once; a queue that drained once ends it there, and congestion right after is reported, not held until 3 s
+// 3. A resume from idle (pause, then start) waits for its own start backlog again: the same start twice on one encoder keeps
+//    the top tier. MediaStreamer start arms the warm-up for live capture on every start, also after one that ended, and keeps
+//    the fixed 1 s for file playback
+static int TestDepthWarmup(void) {
+    int failures = 0;
+    printf("depth-warmup\n");
+    NSUInteger (^startBacklog)(double) = ^NSUInteger(double t) { return StartBacklogDepth(t, 0.5, 0.18, -1); };
+    double drainedAt = FirstDrained(1.0, 3.0, startBacklog);
+    EXPECT(startBacklog(1.0) >= 6 && drainedAt > 1.0 && drainedAt < 3.0,
+           @"model: %lu packets queued 1 s after START (issue #19: 7), drained at %.3f s", (unsigned long)startBacklog(1.0), drainedAt);
+
+    @autoreleasepool {
+        id<A2DPEncoder> fixed = MakeWarmupSbcEncoder(@"unit/depth-warmup/fixed");
+        if (!fixed) {
+            EXPECT(NO, @"adaptive SBC encoder at 44.1 kHz");
+            return failures;
+        }
+        double top = fixed.bitrateKbps;
+        EXPECT(top > 500 && top < 510, @"adaptive SBC XQ at 44.1 kHz starts at %.1f kbps (issue #19: 507)", top);
+        WarmupRun old = RunWarmup(fixed, 0, 12, NO, startBacklog);
+        EXPECT(old.firstDropAt >= 1.0 && old.firstDropAt < 1.01 && old.lowestKbps < top,
+               @"the former fixed 1 s warm-up: %.0f -> %.0f kbps from %.3f s (the bug this guards against)", top, old.lowestKbps,
+               old.firstDropAt);
+    }
+    @autoreleasepool {
+        id<A2DPEncoder> sbc = MakeWarmupSbcEncoder(@"unit/depth-warmup/drain");
+        double top = sbc.bitrateKbps;
+        WarmupRun run = RunWarmup(sbc, 0, 12, YES, startBacklog);
+        EXPECT(run.reportedBefore == 0 && run.heldDepth >= 6, @"depth 0 reported while the start backlog drains (up to %lu packets held back)",
+               (unsigned long)run.heldDepth);
+        EXPECT(fabs(run.endedAt - drainedAt) < 1e-9 && run.depthAtEnd == 0,
+               @"warm-up ended at the first depth of 0 after 1 s (%.3f s, drained at %.3f s)", run.endedAt, drainedAt);
+        EXPECT(run.passedThrough, @"every depth after the warm-up is reported as measured");
+        EXPECT(run.firstDropAt < 0 && run.lowestKbps == top, @"adaptive SBC stays at %.0f kbps (lowest %.0f)", top, run.lowestKbps);
+    }
+    MediaStreamerDepthWarmup early = MediaStreamerDepthWarmupBegin(0, YES);
+    NSUInteger before = MediaStreamerDepthWarmupFilter(&early, 1.0, 0, NO);
+    BOOL heldWithoutPacket = early.endedAt < 0;
+    NSUInteger after = MediaStreamerDepthWarmupFilter(&early, 1.002, 0, YES);
+    EXPECT(before == 0 && heldWithoutPacket && after == 0 && fabs(early.endedAt - 1.002) < 1e-9,
+           @"a 0 before the first packet went out does not end the warm-up, the next one does (ended at %.3f s)", early.endedAt);
+
+    @autoreleasepool {
+        id<A2DPEncoder> sbc = MakeWarmupSbcEncoder(@"unit/depth-warmup/congested");
+        double top = sbc.bitrateKbps;
+        WarmupRun run = RunWarmup(sbc, 0, 4, YES, ^NSUInteger(double t) { return StartBacklogDepth(t, 0.5, 0.18, 0.3); });
+        EXPECT(run.endedAt >= 3.0 && run.endedAt < 3.0 + 0.002 + 1e-9 && run.depthAtEnd >= 6,
+               @"a queue that never drains ends the warm-up at the 3 s limit (%.3f s, depth %.0f reported)", run.endedAt, run.depthAtEnd);
+        EXPECT(run.reportedBefore == 0 && run.passedThrough, @"depth 0 until the limit, as measured from it");
+        EXPECT(run.firstDropAt >= 3.0 && run.firstDropAt < 3.01 && run.lowestKbps < top,
+               @"adaptive SBC steps down at the limit (%.0f -> %.0f kbps at %.3f s)", top, run.lowestKbps, run.firstDropAt);
+    }
+    @autoreleasepool {
+        id<A2DPEncoder> sbc = MakeWarmupSbcEncoder(@"unit/depth-warmup/drained-then-congested");
+        double top = sbc.bitrateKbps;
+        WarmupRun run = RunWarmup(sbc, 0, 4, YES, ^NSUInteger(double t) { return t < 1.2 ? (NSUInteger)0 : (NSUInteger)7; });
+        EXPECT(fabs(run.endedAt - 1.0) < 0.003 && run.passedThrough, @"a drained queue ends the warm-up at 1 s (%.3f s)", run.endedAt);
+        EXPECT(run.firstDropAt >= 1.2 && run.firstDropAt < 1.21 && run.lowestKbps < top,
+               @"congestion right after is reported at once (%.0f -> %.0f kbps at %.3f s), not held until 3 s", top, run.lowestKbps,
+               run.firstDropAt);
+    }
+    @autoreleasepool {
+        id<A2DPEncoder> sbc = MakeWarmupSbcEncoder(@"unit/depth-warmup/resume");
+        double top = sbc.bitrateKbps;
+        WarmupRun first = RunWarmup(sbc, 0, 12, YES, startBacklog);
+        // Paused at 12 s (idle suspend), started again: MediaStreamer start keeps the elapsed time of the audio sent so far
+        WarmupRun resumed = RunWarmup(sbc, 12, 24, YES, startBacklog);
+        EXPECT(first.firstDropAt < 0 && resumed.firstDropAt < 0 && resumed.lowestKbps == top,
+               @"resumed from idle: the warm-up waits for the new start backlog again, %.0f kbps kept (lowest %.0f)", top, resumed.lowestKbps);
+        EXPECT(resumed.reportedBefore == 0 && fabs(resumed.endedAt - (12 + drainedAt)) < 1e-6,
+               @"resumed warm-up ended %.3f s after the resume (first start: %.3f s)", resumed.endedAt - 12, first.endedAt);
+    }
+
+    // MediaStreamer start arms it: on every start for live capture, fixed for file playback. Nothing is captured, so no packet
+    // goes out and the warm-up cannot end while the streamer runs; read with the media thread joined (pause)
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        EXPECT(NO, @"socketpair (errno %d)", errno);
+        return failures;
+    }
+    @autoreleasepool {
+        L2CAPSocket *socket = [[L2CAPSocket alloc] initWithFD:fds[0] outMTU:kOutMTU];
+        NSString *error = nil;
+        id<A2DPEncoder> encoder = MakeEncoder(CodecIDLDAC, 48000, @"unit/depth-warmup/streamer", &error);
+        SystemAudioSource *capture = MakeCaptureSource(48000);
+        MediaStreamer *streamer = [[MediaStreamer alloc] initWithSocket:socket rate:48000 source:capture encoder:encoder label:@"depth-warmup"];
+        MediaStreamerDepthWarmup *state = IvarAddress(streamer, "_depthWarmup", "{MediaStreamerDepthWarmup=");
+        [streamer start];
+        [streamer pause];
+        MediaStreamerDepthWarmup armed = *state;
+        EXPECT(armed.waitsForDrain && armed.endedAt < 0 && fabs(armed.holdUntil - armed.startedAt - 1) < 1e-9 &&
+               fabs(armed.limit - armed.startedAt - 3) < 1e-9,
+               @"live capture start: waits for the drain, 1 s hold, 3 s limit (%.3f / %.3f s after the start)",
+               armed.holdUntil - armed.startedAt, armed.limit - armed.startedAt);
+        // As if the warm-up had ended before the pause (idle suspend after a while of streaming)
+        state->waitsForDrain = NO;
+        state->endedAt = armed.startedAt + 1.7;
+        [streamer start];
+        [streamer pause];
+        EXPECT(state->waitsForDrain && state->endedAt < 0 && fabs(state->holdUntil - state->startedAt - 1) < 1e-9 &&
+               fabs(state->limit - state->startedAt - 3) < 1e-9,
+               @"started again after a pause: armed again (waits %d, ended at %.3f, hold %.3f s, limit %.3f s)", state->waitsForDrain,
+               state->endedAt, state->holdUntil - state->startedAt, state->limit - state->startedAt);
+
+        ToneSource *tone = [[ToneSource alloc] initWithRate:48000 seconds:1];
+        MediaStreamer *file = [[MediaStreamer alloc] initWithSocket:socket rate:48000 source:tone encoder:encoder label:@"depth-warmup-file"];
+        MediaStreamerDepthWarmup *fileState = IvarAddress(file, "_depthWarmup", "{MediaStreamerDepthWarmup=");
+        [file start];
+        [file pause];
+        EXPECT(!fileState->waitsForDrain && fabs(fileState->holdUntil - fileState->startedAt - 1) < 1e-9,
+               @"file playback keeps the fixed 1 s warm-up");
+        [socket close];
+    }
+    close(fds[1]);
+    return failures;
+}
+
 #undef EXPECT
 
 // STREAMER_TEST_ONLY=<substring> runs only the scenarios whose name contains it
@@ -3399,7 +3604,7 @@ int main(void) {
             failures += TestChunkEstimator() + TestOverflowTrim() + TestUpsampledChunks() + TestWallClockAbr() + TestLdacDeadband() +
                         TestLdacSlowRecovery() + TestShortPacketMTU() + TestMediaThreadLifecycle() + TestPutS24BitExact() + TestPartialWrite() +
                         TestSbcMTUSwitch() + TestExperimentSwitches() + TestMusicOutputChoice() + TestNativeWarmup() +
-                        TestPassiveWarmupStateMachine();
+                        TestPassiveWarmupStateMachine() + TestDepthWarmup();
         }
 
         NSArray *healthy = @[@[@0, @(kHealthyKbps)]];

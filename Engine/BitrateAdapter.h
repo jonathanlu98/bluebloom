@@ -1,7 +1,9 @@
 // BitrateAdapter: moves up and down between a few bitrate tiers (tier 0 is the highest) by send queue depth, for codecs without built-in adaptive bitrate (SBC, AAC and codec plugins;
 // LDAC uses libldac's own ABR). Before each encode the encoder feeds in the queue depth once (packets, MediaStreamer queueDepth, normally 0;
-// the streamer reports 0 for the first second after the stream opens or resumes from pause) and the audio duration of that encode, and changes encoding parameters when the tier changes.
-// A backlog of ≥3 packets (about 50 ms) drops one tier, ≥6 packets drops two, then waits 0.5 seconds before looking again; 4 seconds in a row without backlog raises one tier.
+// the streamer reports 0 for at least the first second after the stream opens or resumes from pause, with live capture until the start backlog drained, at most 3 s:
+// MediaStreamerDepthWarmup) and the audio duration of that encode, and changes encoding parameters when the tier changes.
+// A backlog of ≥3 packets (about 50 ms) drops one tier, ≥6 packets drops two, then waits 0.5 seconds before looking again; 8 seconds in a row without backlog raises one tier
+// (15 seconds under slow recovery, see below).
 // Raise backoff follows LDAC (ldac_a2dp.h ldac_abr_guard): if a raise drops back within 3 seconds, that tier is locked out, starting at 30 seconds, doubling on each failure, up to 300 seconds;
 // holding at that tier or higher for 30 seconds resets it. Slow recovery (A2DPSlowRecoveryCached: 2.4 GHz Wi-Fi, a Bluetooth LE pointer, or the slow-abr experiment)
 // raises after 15 s, counts a drop within 12 s of a raise as failed, and locks out for 120 s doubling up to 600 s (reset after 60 s). Backoff state is kept across instances by key (reused when the stream reopens after idle suspend or after reconfiguring), and the lockout time has the wall-clock gap deducted.

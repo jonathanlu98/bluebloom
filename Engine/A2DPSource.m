@@ -230,6 +230,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     BOOL _linkUpAtRoundStart;
     BOOL _inPlace;                  // This round took over the link macOS had instead of paging (takeOverInPlace)
     NSUInteger _inPlaceRetries;     // Fake signaling channels given up on that link
+    BOOL _retryingAfterFakeSignal;  // _roundDeadline runs from giving up a fake signaling channel (abandonSignal), not from the link coming up
     uint64_t _takeoverTicks;        // When the forced disconnect of a takeover was sent
     NSUInteger _takeoverGeneration; // Changes with every takeover and when the session stops: delayed steps of an older one do nothing
     NativeWarmup *_warmup;          // Plays silence through macOS's output until macOS is off the link; nil otherwise
@@ -533,6 +534,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     _refusalStreak = 0;
     _inPlace = NO;
     _inPlaceRetries = 0;
+    _retryingAfterFakeSignal = NO;
     _linkUpAtRoundStart = !_passiveRound && _device.isConnected;
     if (_passiveRound) {
         [self reportStatus:LinkStatusStandby];
@@ -848,6 +850,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     _linkTicks = mach_absolute_time();
     _roundDeadline = _linkTicks + BBSecondsToTicks(kRoundTimeout);
+    _retryingAfterFakeSignal = NO;
     BBLog(@"Link is up (%@)", reason);
 }
 
@@ -1197,7 +1200,9 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     if (_state != SourceStateConnecting && _state != SourceStateRacing) return;
     if (_roundDeadline && mach_absolute_time() > _roundDeadline) {
-        [self restartRound:[NSString stringWithFormat:@"not grabbed within %.0f s after the link came up", kRoundTimeout]];
+        // After a fake signaling channel was given up the time runs from then (abandonSignal), and this is the retry failing
+        NSString *since = _retryingAfterFakeSignal ? @"giving up a fake signaling channel" : @"the link came up";
+        [self restartRound:[NSString stringWithFormat:@"not grabbed within %.0f s after %@", kRoundTimeout, since]];
         return;
     }
     double waited = BBTicksToSeconds(mach_absolute_time() - _roundStartTicks);
@@ -1255,6 +1260,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         return;
     }
     _signalSession = session;
+    _retryingAfterFakeSignal = NO;
     // Grabbed before the link-up event or polling reported it: count from now
     if (!_linkTicks) _linkTicks = mach_absolute_time();
     [self noteTakeover];
@@ -1304,6 +1310,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         _state = SourceStateRacing;
         _refusalStreak = 0;
         _roundDeadline = mach_absolute_time() + BBSecondsToTicks(kRoundTimeout);
+        _retryingAfterFakeSignal = YES;
         return;
     }
     // A fake signaling channel usually means the system's stream is already up; grabbing more would only get 454, so go
@@ -2743,6 +2750,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     if (_stopping) return;
     _stopping = YES;
     _exitCode = exitCode;
+    _retryingAfterFakeSignal = NO;
     // A takeover under way ends here: its delayed steps do nothing anymore, and the warmup's silence stops
     _takeoverGeneration++;
     _systemWaitGeneration++;

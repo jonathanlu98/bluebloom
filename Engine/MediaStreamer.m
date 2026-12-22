@@ -56,8 +56,15 @@ static const double kStallSeconds = 3;
 // For this long after the stream opens or resumes from pause, report no queue depth: what queues up then is not a slow link. The
 // capture backlog from the pause is dropped at START (SystemAudioSource dropBacklog; before that, 9 packets were seen backlogged
 // at the moment of resume), but headphones only start consuming a while after START (Bathys: writes block until about 0.53 s).
-// Reporting it to adaptive bitrate would make it wrongly drop a tier and also lock out the tier it just tried (2026-10-14 00:41:05)
+// Reporting it to adaptive bitrate would make it wrongly drop a tier and also lock out the tier it just tried (2026-10-14 00:41:05).
+// Write blocks, the file playback timeline and the blocked-write log also start counting after this
 static const double kDepthWarmupSeconds = 1;
+// Live capture: what piled up while writes blocked after START drains at catch-up pace only (kPaceCatchUpRate, 0.15 s per
+// second), so it can still be there when kDepthWarmupSeconds ends (GitHub issue #19, Ruark MR1 with adaptive SBC: depth 7 at
+// 1 s, 507 -> 364 -> 298 kbps right after every start and every resume from idle). Adaptive bitrate also gets no depth until
+// the queue has drained once after kDepthWarmupSeconds, but at most this long after the start: a queue still backed up then is
+// congestion and is reported as it is (MediaStreamerDepthWarmup)
+static const double kDepthWarmupMaxSeconds = 3;
 // Live capture: queued capture up to one arrival chunk (PCMSource chunkFrames, at most kPCMSourceMaxChunkSeconds) plus this
 // much jitter is the normal arrival cadence, not a backlog. Used for system audio capture and as the clock margin for file
 // playback lag; the virtual device uses kVirtualDeviceJitterSeconds
@@ -123,6 +130,27 @@ static kern_return_t RequestRealtimeScheduling(void) {
                                              THREAD_TIME_CONSTRAINT_POLICY_COUNT);
     mach_port_deallocate(mach_task_self(), thread);
     return result;
+}
+
+MediaStreamerDepthWarmup MediaStreamerDepthWarmupBegin(double startElapsed, BOOL waitForDrain) {
+    return (MediaStreamerDepthWarmup){
+        .startedAt = startElapsed,
+        .holdUntil = startElapsed + kDepthWarmupSeconds,
+        .limit = startElapsed + kDepthWarmupMaxSeconds,
+        .waitsForDrain = waitForDrain,
+        .endedAt = -1,
+        .depthAtEnd = 0,
+    };
+}
+
+NSUInteger MediaStreamerDepthWarmupFilter(MediaStreamerDepthWarmup *warmup, double elapsed, NSUInteger depth, BOOL drainMeasurable) {
+    if (warmup->endedAt >= 0) return depth;
+    if (elapsed < warmup->holdUntil) return 0;
+    if (warmup->waitsForDrain && elapsed < warmup->limit && !(drainMeasurable && depth == 0)) return 0;
+    warmup->waitsForDrain = NO;
+    warmup->endedAt = elapsed;
+    warmup->depthAtEnd = depth;
+    return depth;
 }
 
 @interface MediaStreamer ()
@@ -203,7 +231,9 @@ static void *MediaThreadMain(void *context) {
     _Atomic double _recentKbps;
     double _lastSendTime;
     BOOL _stallReported;
-    double _depthWarmupUntil;
+    double _depthWarmupUntil;       // kDepthWarmupSeconds after the start: write blocks and the file timeline count from here
+    MediaStreamerDepthWarmup _depthWarmup;  // what adaptive bitrate is told about the queue after the start
+    BOOL _depthWarmupLogged;        // the end of _depthWarmup is in the log (once per start)
     // File playback: how late the audio was when the warm-up after START ended (frames), taken as the start of the timeline
     double _lateFrames;
     BOOL _lateSettled;
@@ -420,6 +450,10 @@ static void *MediaThreadMain(void *context) {
     _kbpsBytes = _bytes;
     _lastSendTime = _lastStatsTime;
     _depthWarmupUntil = _lastStatsTime + kDepthWarmupSeconds;
+    // Every start, also a resume from idle, waits for its own start backlog. File playback is not paced to catch up and settles
+    // its lateness at _depthWarmupUntil instead (_lateFrames), so it keeps the fixed warm-up
+    _depthWarmup = MediaStreamerDepthWarmupBegin(_lastStatsTime, _capture);
+    _depthWarmupLogged = NO;
     _lateFrames = 0;
     _lateSettled = NO;
     _stallReported = NO;
@@ -484,6 +518,7 @@ static void *MediaThreadMain(void *context) {
     // A block going on when the stream paused ends here, so the buckets and the totals count it
     pthread_mutex_lock(&_lock);
     if (_blockStartTime >= 0) [self endBlock:BBTicksToSeconds(mach_absolute_time() - _startTicks)];
+    [self logDepthWarmup];
     pthread_mutex_unlock(&_lock);
 }
 
@@ -702,7 +737,7 @@ static void *MediaThreadMain(void *context) {
     double abrDt = now > _lastAbrTicks ? MIN(BBTicksToSeconds(now - _lastAbrTicks), kAbrMaxStepSeconds) : 0;
     _lastAbrTicks = now;
     if (_encoderTicksAbr && abrDt > 0) {
-        [_encoder tickAdaptiveBitrate:abrDt queueDepth:elapsed < _depthWarmupUntil ? 0 : [self queueDepth]];
+        [_encoder tickAdaptiveBitrate:abrDt queueDepth:[self depthForAdaptiveBitrate:elapsed]];
     }
     while (!_failed) {
         if (_pending.count == 0) {
@@ -817,11 +852,32 @@ static void *MediaThreadMain(void *context) {
     return depth;
 }
 
+// Media thread: the queue depth adaptive bitrate gets at elapsed, 0 during the warm-up after the start. Live capture only counts
+// as drained once a packet went out: before that queueDepth leaves the capture backlog out
+- (NSUInteger)depthForAdaptiveBitrate:(double)elapsed {
+    if (_depthWarmup.endedAt < 0 && elapsed < _depthWarmup.holdUntil) return 0;
+    return MediaStreamerDepthWarmupFilter(&_depthWarmup, elapsed, [self queueDepth], _packets > 0);
+}
+
+// With _lock held, from the periodic stats line or the pause, never per pump: how the warm-up of a live capture start ended,
+// once per start
+- (void)logDepthWarmup {
+    if (!_capture || _depthWarmupLogged || _depthWarmup.endedAt < 0) return;
+    _depthWarmupLogged = YES;
+    double after = _depthWarmup.endedAt - _depthWarmup.startedAt;
+    if (_depthWarmup.depthAtEnd == 0) {
+        BBLog(@"%@ queue depth warm-up ended %.2f s after the start: the start backlog drained", _label, after);
+    } else {
+        BBLog(@"%@ queue depth warm-up ended at its %.0f s limit with %lu packets still queued, reported to adaptive bitrate", _label,
+            after, (unsigned long)_depthWarmup.depthAtEnd);
+    }
+}
+
 - (BOOL)encodeNext:(double)elapsed {
     size_t perCall = _encoder.framesPerCall;
     // Encoders on the wall-clock tick (pump) get their depth there, never twice
     if (!_encoderTicksAbr && [_encoder respondsToSelector:@selector(reportQueueDepth:)]) {
-        [_encoder reportQueueDepth:elapsed < _depthWarmupUntil ? 0 : [self queueDepth]];
+        [_encoder reportQueueDepth:[self depthForAdaptiveBitrate:elapsed]];
     }
     uint8_t *pcm = _pcm.mutableBytes;
     size_t got = [_source read:pcm frames:perCall];
@@ -853,6 +909,7 @@ static void *MediaThreadMain(void *context) {
 }
 
 - (void)logStats:(double)elapsed {
+    [self logDepthWarmup];
     double interval = elapsed - _lastStatsTime;
     double kbps = (_bytes - _lastStatsBytes) * 8 / interval / 1000;
     NSString *captureInfo = @"";
