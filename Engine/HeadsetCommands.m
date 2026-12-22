@@ -2458,6 +2458,20 @@ static NSSet<NSString *> *ProvidedKeys(HeadsetPlugin *plugin) {
 - (void)abandonOpening:(uint8_t)channel;
 - (BOOL)settleOpening:(uint8_t)channel;
 - (void)takeAnswer:(uint8_t)channel result:(int)result fd:(int)fd mtu:(uint16_t)mtu service:(uint16_t)service16;
+// SDP over the air (the transport's queryRFCOMMChannelsOverAir…) for a command's service, on this link's device: the query is
+// the link's while it runs and while its PSM 1 channel closes (hasOpenChannel, closeWithTimeout: ends it). completion as the
+// transport gives it; nil channels when it was cancelled
+- (void)queryOverAirForServiceUUID:(nullable NSString *)uuidText
+                        completion:(void (^)(NSArray<NSNumber *> *_Nullable channels, NSString *detail))completion;
+// Ends the query over the air that runs, if any (its runner was cancelled); completion as HeadsetAirQuery's
+- (void)cancelAirQueryWithTimeout:(double)timeoutSeconds completion:(nullable dispatch_block_t)completion;
+@end
+
+// ClassicSession's query over the air is an SDPOverAirQuery, which ends early as HeadsetAirQuery asks
+@interface SDPOverAirQuery (HeadsetCommands) <HeadsetAirQuery>
+@end
+
+@implementation SDPOverAirQuery (HeadsetCommands)
 @end
 
 // What a command's channel is looked up by: its service, the Serial Port service when it names none
@@ -2496,6 +2510,12 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     NSUInteger _openWaitGeneration;
     NSMutableArray<dispatch_block_t> *_openWaiters;
     NSMutableSet<NSNumber *> *_abandonedOpens;
+    // Channels asked to close aside from _closingChannel (an open answered while another channel was closing), by count, until
+    // bluetoothd confirms each; closes waiting for them
+    NSMutableDictionary<NSNumber *, NSNumber *> *_sideCloses;
+    NSMutableArray<dispatch_block_t> *_sideCloseWaiters;
+    // SDP over the air running on this link, or closing its PSM 1 channel
+    id<HeadsetAirQuery> _airQuery;
 }
 
 - (instancetype)initWithSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address {
@@ -2509,6 +2529,8 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         _timedOutCloses = [NSMutableDictionary dictionary];
         _openWaiters = [NSMutableArray array];
         _abandonedOpens = [NSMutableSet set];
+        _sideCloses = [NSMutableDictionary dictionary];
+        _sideCloseWaiters = [NSMutableArray array];
         _lastRemoteCloseDurationMs = -1;
         __weak typeof(self) weakSelf = self;
         _session.rfcommClosedHandler = ^(uint8_t channel, int result) {
@@ -2519,7 +2541,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
 }
 
 - (BOOL)hasOpenChannel {
-    return _channel != 0 || _closingChannel != 0 || _openingChannel != 0;
+    return _channel != 0 || _closingChannel != 0 || _openingChannel != 0 || _sideCloses.count > 0 || _airQuery != nil;
 }
 
 - (void)beginOpening:(uint8_t)channel {
@@ -2558,13 +2580,77 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
             [self opened:channel fd:fd mtu:mtu service:service16];
             [self closeSocket];
         } else {
-            // Another channel is open or closing on this link: closed without waiting, its confirmation absorbed
+            // Another channel is open or closing on this link: this one is closed aside, and a close waits for both
             close(fd);
-            _timedOutCloses[@(channel)] = @(_timedOutCloses[@(channel)].unsignedIntegerValue + 1);
-            [_session closeRFCOMM:_device channel:channel];
+            [self closeAside:channel];
         }
     }
     [self runOpenWaiters];
+}
+
+- (void)closeAside:(uint8_t)channel {
+    _sideCloses[@(channel)] = @(_sideCloses[@(channel)].unsignedIntegerValue + 1);
+    [_session closeRFCOMM:_device channel:channel];
+    // Bounded: a confirmation that never comes does not hold the link open
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRFCOMMCloseSafetyTimeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (![self takeSideClose:channel]) return;
+        BBLog(@"RFCOMM channel %u close did not confirm within %.0f ms, proceeding", channel, kRFCOMMCloseSafetyTimeout * 1000);
+        // Absorbed if it comes later
+        self->_timedOutCloses[@(channel)] = @(self->_timedOutCloses[@(channel)].unsignedIntegerValue + 1);
+    });
+}
+
+// One close aside of channel is over (confirmed or given up): NO when there was none
+- (BOOL)takeSideClose:(uint8_t)channel {
+    NSUInteger count = _sideCloses[@(channel)].unsignedIntegerValue;
+    if (!count) return NO;
+    _sideCloses[@(channel)] = count > 1 ? @(count - 1) : nil;
+    if (!_sideCloses.count && _sideCloseWaiters.count) {
+        NSArray<dispatch_block_t> *waiters = [_sideCloseWaiters copy];
+        [_sideCloseWaiters removeAllObjects];
+        for (dispatch_block_t waiter in waiters) waiter();
+    }
+    return YES;
+}
+
+// completion once every close aside is over, or after timeoutSeconds; at once when there is none or timeoutSeconds <= 0
+- (void)whenSideClosesEndWithTimeout:(double)timeoutSeconds completion:(dispatch_block_t)completion {
+    if (!_sideCloses.count || timeoutSeconds <= 0) {
+        completion();
+        return;
+    }
+    __block BOOL ran = NO;
+    dispatch_block_t once = ^{
+        if (ran) return;
+        ran = YES;
+        completion();
+    };
+    [_sideCloseWaiters addObject:once];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), once);
+}
+
+- (void)queryOverAirForServiceUUID:(NSString *)uuidText completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
+    __block BOOL ended = NO;
+    __block id<HeadsetAirQuery> query = nil;
+    __weak typeof(self) weakSelf = self;
+    query = [_session queryRFCOMMChannelsOverAirForServiceUUID:uuidText device:_device address:_address
+                                                    completion:^(NSArray<NSNumber *> *channels, NSString *detail) {
+        ended = YES;
+        typeof(self) strongSelf = weakSelf;
+        if (strongSelf && query && strongSelf->_airQuery == query) strongSelf->_airQuery = nil;
+        query = nil;
+        completion(channels, detail);
+    }];
+    if (!ended) _airQuery = query;
+}
+
+- (void)cancelAirQueryWithTimeout:(double)timeoutSeconds completion:(dispatch_block_t)completion {
+    if (!_airQuery) {
+        if (completion) completion();
+        return;
+    }
+    BBLog(@"SDP over the air to %@ cut short: closing its L2CAP channel", _address);
+    [_airQuery cancelWithTimeout:timeoutSeconds completion:completion];
 }
 
 - (void)runOpenWaiters {
@@ -2635,6 +2721,10 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     if (_closingChannel && channel == _closingChannel) {
         BBLog(@"RFCOMM channel %u closed (result %d)", channel, result);
         [self finishGracefulCloseForToken:_closingToken timedOut:NO logTimeout:NO timeoutMs:0];
+        return;
+    }
+    if ([self takeSideClose:channel]) {
+        BBLog(@"RFCOMM channel %u closed (result %d)", channel, result);
         return;
     }
     NSUInteger stale = _timedOutCloses[@(channel)].unsignedIntegerValue;
@@ -2740,6 +2830,27 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         if (!waits && completion) completion();
         return;
     }
+    if (!_airQuery && !_sideCloses.count) {
+        [self closeRFCOMMWithTimeout:timeoutSeconds completion:completion];
+        return;
+    }
+    // Everything this link has open or closing is waited for: the query over the air (ended now), the channels closing aside,
+    // and the channel open or closing
+    dispatch_block_t part = nil;
+    if (completion) {
+        __block NSInteger pending = 1 + (_airQuery ? 1 : 0) + (_sideCloses.count ? 1 : 0);
+        dispatch_block_t then = [completion copy];
+        part = ^{
+            if (--pending == 0) then();
+        };
+    }
+    BOOL sides = _sideCloses.count > 0;
+    if (_airQuery) [self cancelAirQueryWithTimeout:timeoutSeconds completion:part];
+    if (sides && part) [self whenSideClosesEndWithTimeout:timeoutSeconds completion:part];
+    [self closeRFCOMMWithTimeout:timeoutSeconds completion:part];
+}
+
+- (void)closeRFCOMMWithTimeout:(double)timeoutSeconds completion:(nullable dispatch_block_t)completion {
     if (_channel == 0 && _closingChannel == 0) {
         if (completion) completion();
         return;
@@ -2826,14 +2937,14 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     }];
 }
 
-- (void)queryRFCOMMChannelsOverAirForServiceUUID:(NSString *)uuidText device:(NSUUID *)device address:(NSString *)address
-                                      completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
+- (id<HeadsetAirQuery>)queryRFCOMMChannelsOverAirForServiceUUID:(NSString *)uuidText device:(NSUUID *)device address:(NSString *)address
+                                                      completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
     NSData *uuid = [SDPLookupBytes serviceUUIDFromText:uuidText];
     if (!uuid) {
         dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, @"the service UUID cannot be asked for"); });
-        return;
+        return nil;
     }
-    [self queryRFCOMMChannelsOverAirForServiceUUID:uuid device:device timeout:SDPLookupDefaultTimeout completion:completion];
+    return [self queryRFCOMMChannelsOverAirForServiceUUID:uuid device:device timeout:SDPLookupDefaultTimeout completion:completion];
 }
 
 - (void)checkLinkForAddress:(NSString *)address completion:(void (^)(NSUUID *, BOOL, NSString *))completion {
@@ -2927,6 +3038,8 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     if (_cancelled || _finished) return;
     _cancelled = YES;
     _completion = nil;
+    // A query over the air for this runner ends with it (on a link of its own, closing the link does that too)
+    if (!_ownsLink) [_link cancelAirQueryWithTimeout:0 completion:nil];
     [self closeChannel];
 }
 
@@ -2952,7 +3065,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         [_link closeWithTimeout:timeoutSeconds completion:completion];
         return;
     }
-    if (completion) completion();
+    [_link cancelAirQueryWithTimeout:timeoutSeconds completion:completion];
 }
 
 - (void)finish {
@@ -3190,12 +3303,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     if (_airRefreshUsed || command.channel != 0) return NO;
     id<HeadsetCommandTransport> session = _link.session;
     if (![session respondsToSelector:@selector(queryRFCOMMChannelsOverAirForServiceUUID:device:address:completion:)]) return NO;
-    NSData *uuid = [SDPLookupBytes serviceUUIDFromText:command.serviceUUID];
-    if (!uuid) return NO;
-    if (uuid.length == 2) {
-        const uint8_t *bytes = uuid.bytes;
-        if (IsForbiddenService16((uint16_t)(bytes[0] << 8 | bytes[1]))) return NO;
-    }
+    if (![SDPLookupBytes serviceUUIDFromText:command.serviceUUID] || IsForbiddenService(command.serviceUUID)) return NO;
     _airRefreshUsed = YES;
     NSString *service = ServiceKey(command);
     [_link forgetChannel:refused];
@@ -3208,8 +3316,8 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     [link closeWithTimeout:kRFCOMMGracefulCloseTimeout completion:^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || [strongSelf stopped] || strongSelf->_openGeneration != generation || strongSelf->_index != index) return;
-        [session queryRFCOMMChannelsOverAirForServiceUUID:command.serviceUUID.length ? command.serviceUUID : nil device:link.device
-                                                  address:link.address completion:^(NSArray<NSNumber *> *channels, NSString *detail) {
+        [link queryOverAirForServiceUUID:command.serviceUUID.length ? command.serviceUUID : nil
+                              completion:^(NSArray<NSNumber *> *channels, NSString *detail) {
             typeof(self) innerSelf = weakSelf;
             if (!innerSelf || [innerSelf stopped] || innerSelf->_openGeneration != generation || innerSelf->_index != index) return;
             uint8_t fresh = 0;

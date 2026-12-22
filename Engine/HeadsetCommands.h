@@ -591,6 +591,14 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 
 @end
 
+// A query over the air under way (HeadsetCommandTransport): ended early, its channel closed. ClassicSession's is an
+// SDPOverAirQuery (SDPLookup.h)
+@protocol HeadsetAirQuery <NSObject>
+// Ends it now: what it opened is closed at once. completion once the close is confirmed or after timeoutSeconds, synchronously
+// when nothing is open or timeoutSeconds <= 0. The query's completion still comes (later, never from inside this call)
+- (void)cancelWithTimeout:(double)timeoutSeconds completion:(nullable dispatch_block_t)completion;
+@end
+
 // What the runner needs of a Bluetooth session: finding and opening an RFCOMM channel of the headphones. ClassicSession is
 // the one that talks to headphones; the test (tools/codectest/headset_commands.m) puts a local socket in its place
 @protocol HeadsetCommandTransport <NSObject>
@@ -606,10 +614,12 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 @optional
 // Asks the headphones themselves where the service is now (SDP over L2CAP PSM 1, SDPLookup.h), past bluetoothd's list that
 // is as old as the link: completion (main queue, once) with the RFCOMM channels of the service's records (nil when the query
-// failed) and what happened, for the log. Within SDPLookupDefaultTimeout, the PSM 1 channel closed before completion. Without
-// it a refused channel is not looked up over the air
-- (void)queryRFCOMMChannelsOverAirForServiceUUID:(nullable NSString *)uuidText device:(NSUUID *)device address:(NSString *)address
-                                      completion:(void (^)(NSArray<NSNumber *> *_Nullable channels, NSString *detail))completion;
+// failed) and what happened, for the log. Within SDPLookupDefaultTimeout, the PSM 1 channel closed before completion. Returns
+// the query, to end it early (HeadsetCommandLink does when the link closes or its runner is cancelled). Without it a refused
+// channel is not looked up over the air
+- (nullable id<HeadsetAirQuery>)queryRFCOMMChannelsOverAirForServiceUUID:(nullable NSString *)uuidText device:(NSUUID *)device
+                                                                 address:(NSString *)address
+                                                              completion:(void (^)(NSArray<NSNumber *> *_Nullable channels, NSString *detail))completion;
 // Whether the headphones have a link to this Mac now, and their device as the session knows it, without blocking: completion
 // (main queue, once); services is what they list, for the log. Without it HeadsetCommandSender takes them as connected
 - (void)checkLinkForAddress:(NSString *)address
@@ -631,7 +641,8 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 - (instancetype)initWithSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address;
 // 0 while no channel is open
 @property (nonatomic, readonly) uint8_t channel;
-// YES while a channel is open, asked for and not answered yet, or waiting for bluetoothd's RFCOMM close confirmation
+// YES while a channel is open, asked for and not answered yet, or waiting for bluetoothd's RFCOMM close confirmation, and while
+// a query over the air (SDP on L2CAP PSM 1) runs or its channel closes
 @property (nonatomic, readonly) BOOL hasOpenChannel;
 @property (nonatomic, readonly, copy) NSString *address;
 // What fills {seq:u8} next: counts up per frame that has one, on this link
@@ -644,7 +655,9 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 // or timeoutSeconds elapses, whichever comes first. When no channel is open or closing, clears cached channels and invokes
 // completion synchronously (0 ms fast path). Concurrent calls while closing share the in-flight close without sending a
 // duplicate closeRFCOMM request. While an open request is unanswered it first waits for the answer (HeadsetCommandLink
-// waits at most 1 s for it), so a channel that opens just then is closed too and never left open under a forced disconnect
+// waits at most 1 s for it), so a channel that opens just then is closed too and never left open under a forced disconnect.
+// Every channel the link asked bluetoothd to close is waited for, not only the last, and a query over the air is ended and
+// its PSM 1 channel closed too
 - (void)closeWithTimeout:(double)timeoutSeconds completion:(nullable dispatch_block_t)completion;
 // The channel a service ("spp", or as HeadsetCommand.serviceUUID) was found on, while this link lasts; 0 when not looked up yet
 - (uint8_t)channelForService:(NSString *)service;

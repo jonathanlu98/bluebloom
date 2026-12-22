@@ -159,9 +159,17 @@ static int ChannelInProtocolDescriptorList(uint8_t type, Span value, int depth) 
         return [NSData dataWithBytes:spp length:2];
     }
     if (uuidText.length == 4) {
+        // Exactly four hexadecimal digits: no sign, blank or 0x (NSScanner would take those)
         unsigned value = 0;
-        NSScanner *scanner = [NSScanner scannerWithString:uuidText];
-        if (![scanner scanHexInt:&value] || !scanner.isAtEnd || value > 0xFFFF) return nil;
+        for (NSUInteger i = 0; i < 4; i++) {
+            unichar c = [uuidText characterAtIndex:i];
+            unsigned digit;
+            if (c >= '0' && c <= '9') digit = c - '0';
+            else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+            else return nil;
+            value = value << 4 | digit;
+        }
         uint8_t short16[2] = {(uint8_t)(value >> 8), (uint8_t)value};
         return [NSData dataWithBytes:short16 length:2];
     }
@@ -363,7 +371,7 @@ static double MonotonicMs(void) {
         return;
     }
     size_t stateLength = bytes[7 + count];
-    if (stateLength > SDPLookupMaxContinuationBytes || 2 + count + 1 + stateLength > parameterLength) {
+    if (stateLength > SDPLookupMaxContinuationBytes || 2 + count + 1 + stateLength != parameterLength) {
         [self failWith:@"malformed continuation state in the SDP answer"];
         return;
     }
@@ -391,80 +399,187 @@ static double MonotonicMs(void) {
 
 @end
 
-@implementation ClassicSession (SDPLookup)
+@implementation SDPOverAirQuery {
+    __weak id<SDPLookupChannelHost> _host;
+    NSUUID *_device;
+    NSData *_uuid;
+    double _limit;
+    double _startedMs;
+    void (^_completion)(NSArray<NSNumber *> *, NSString *);
+    void (^_previousHandler)(uint16_t, int);
+    void (^_ourHandler)(uint16_t, int);
+    SDPChannelQuery *_query;
+    BOOL _started;
+    BOOL _opening;          // Asked bluetoothd to open PSM 1, not answered yet
+    BOOL _mayBeOpen;        // PSM 1 was opened, or may have been (asked and not answered): closed on the way out
+    BOOL _closeConfirmed;   // bluetoothd said PSM 1 closed (kMsgChannelDisconnected)
+    BOOL _finished;         // The query's result is decided; PSM 1 being closed
+    BOOL _cancelled;
+    BOOL _done;             // PSM 1 closed (or waited for up to kCloseConfirmSeconds), completion given
+    NSArray<NSNumber *> *_channels;
+    NSString *_detail;
+    NSMutableArray<dispatch_block_t> *_closeWaiters;
+}
 
-- (void)queryRFCOMMChannelsOverAirForServiceUUID:(NSData *)uuid device:(NSUUID *)device timeout:(double)timeoutSeconds
-                                      completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
-    double started = MonotonicMs();
-    double limit = timeoutSeconds > 0 ? timeoutSeconds : SDPLookupDefaultTimeout;
-    __block BOOL finished = NO;
-    // The PSM 1 channel was opened, or may have been (asked and not answered): it is closed on the way out
-    __block BOOL mayBeOpen = NO;
-    __block BOOL closeConfirmed = NO;
-    __block dispatch_block_t closeWaiter = nil;
-    __block SDPChannelQuery *query = nil;
+- (instancetype)initWithHost:(id<SDPLookupChannelHost>)host device:(NSUUID *)device serviceUUID:(NSData *)uuid timeout:(double)timeoutSeconds {
+    if ((self = [super init])) {
+        _host = host;
+        _device = device;
+        _uuid = [uuid copy];
+        _limit = timeoutSeconds > 0 ? timeoutSeconds : SDPLookupDefaultTimeout;
+        _closeWaiters = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (BOOL)active {
+    return _started && !_done;
+}
+
+- (void)startWithCompletion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
+    id<SDPLookupChannelHost> host = _host;
+    if (_started || !host) return;
+    _started = YES;
+    _completion = [completion copy];
+    _startedMs = MonotonicMs();
     __weak typeof(self) weakSelf = self;
-    void (^previous)(uint16_t, int) = self.channelClosedHandler;
-    void (^ours)(uint16_t, int) = ^(uint16_t psm, int result) {
-        if (psm == SDPLookupPSM) {
-            closeConfirmed = YES;
-            dispatch_block_t waiter = closeWaiter;
-            closeWaiter = nil;
-            if (waiter) waiter();
-        }
+    _previousHandler = host.channelClosedHandler;
+    void (^previous)(uint16_t, int) = _previousHandler;
+    _ourHandler = ^(uint16_t psm, int result) {
+        if (psm == SDPLookupPSM) [weakSelf channelClosed];
         if (previous) previous(psm, result);
     };
-    self.channelClosedHandler = ours;
-    void (^finish)(NSArray<NSNumber *> *, NSString *) = ^(NSArray<NSNumber *> *channels, NSString *detail) {
-        if (finished) return;
-        finished = YES;
-        [query cancel];
-        query = nil;
-        NSString *timed = [NSString stringWithFormat:@"%@ (%.0f ms)", detail, MonotonicMs() - started];
-        dispatch_block_t done = ^{
-            typeof(self) strongSelf = weakSelf;
-            if (strongSelf && strongSelf.channelClosedHandler == ours) strongSelf.channelClosedHandler = previous;
-            completion(channels, timed);
-        };
-        if (!mayBeOpen) {
-            done();
-            return;
-        }
-        closeConfirmed = NO;
-        closeWaiter = done;
-        [weakSelf closeChannel:device psm:SDPLookupPSM];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kCloseConfirmSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            dispatch_block_t waiter = closeWaiter;
-            closeWaiter = nil;
-            if (!waiter) return;
-            BBLog(@"SDP: bluetoothd did not confirm closing L2CAP PSM 1 within %.0f ms, going on", kCloseConfirmSeconds * 1000);
-            waiter();
-        });
-    };
-    [self openChannel:device psm:SDPLookupPSM handler:^(int result, uint16_t cid, uint16_t outMTU, int fd) {
-        if (finished) {
-            // Answered after the time limit: nobody reads it
+    host.channelClosedHandler = _ourHandler;
+    _opening = YES;
+    NSUUID *device = _device;
+    __weak id<SDPLookupChannelHost> weakHost = host;
+    [host openChannel:device psm:SDPLookupPSM handler:^(int result, uint16_t cid, uint16_t outMTU, int fd) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_finished) {
+            // Answered after the query ended: nobody reads it, and the channel it opened is closed
             if (fd >= 0) close(fd);
-            if (result == 0) [weakSelf closeChannel:device psm:SDPLookupPSM];
+            if (result == 0) [weakHost closeChannel:device psm:SDPLookupPSM];
+            if (strongSelf) strongSelf->_opening = NO;
             return;
         }
-        if (result != 0 || fd < 0) {
-            if (fd >= 0) close(fd);
-            finish(nil, [NSString stringWithFormat:@"L2CAP PSM 1 did not open (result %d)", result]);
-            return;
-        }
-        mayBeOpen = YES;
-        L2CAPSocket *socket = [[L2CAPSocket alloc] initWithFD:fd outMTU:outMTU];
-        double remaining = MAX(0.05, limit - (MonotonicMs() - started) / 1000.0);
-        query = [[SDPChannelQuery alloc] initWithSocket:socket serviceUUID:uuid timeout:remaining];
-        [query startWithCompletion:^(NSArray<NSNumber *> *channels, NSString *detail) { finish(channels, detail); }];
+        [strongSelf opened:result outMTU:outMTU fd:fd];
     }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(limit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (finished) return;
+    // Held until the time limit at most, so the completion comes even if the owner lets go of the query
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_limit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self->_finished) return;
         // The request may have opened the channel without bluetoothd saying so yet: closed all the same
-        mayBeOpen = YES;
-        finish(nil, [NSString stringWithFormat:@"no SDP answer within %.1f s", limit]);
+        self->_mayBeOpen = YES;
+        [self finishWithChannels:nil detail:[NSString stringWithFormat:@"no SDP answer within %.1f s", self->_limit]];
     });
+}
+
+- (void)opened:(int)result outMTU:(uint16_t)outMTU fd:(int)fd {
+    _opening = NO;
+    if (result != 0 || fd < 0) {
+        if (fd >= 0) close(fd);
+        [self finishWithChannels:nil detail:[NSString stringWithFormat:@"L2CAP PSM 1 did not open (result %d)", result]];
+        return;
+    }
+    _mayBeOpen = YES;
+    _closeConfirmed = NO;
+    L2CAPSocket *socket = [[L2CAPSocket alloc] initWithFD:fd outMTU:outMTU];
+    double remaining = MAX(0.05, _limit - (MonotonicMs() - _startedMs) / 1000.0);
+    _query = [[SDPChannelQuery alloc] initWithSocket:socket serviceUUID:_uuid timeout:remaining];
+    __weak typeof(self) weakSelf = self;
+    [_query startWithCompletion:^(NSArray<NSNumber *> *channels, NSString *detail) {
+        [weakSelf finishWithChannels:channels detail:detail];
+    }];
+}
+
+- (void)channelClosed {
+    if (_finished && !_done) {
+        [self closed];
+        return;
+    }
+    // Before the query ended (the headphones closed it): finishing then has nothing left to close
+    if (_mayBeOpen) _closeConfirmed = YES;
+}
+
+- (void)finishWithChannels:(NSArray<NSNumber *> *)channels detail:(NSString *)detail {
+    if (_finished) return;
+    _finished = YES;
+    [_query cancel];
+    _query = nil;
+    _channels = channels;
+    _detail = [NSString stringWithFormat:@"%@ (%.0f ms)", detail, MonotonicMs() - _startedMs];
+    // Not opened, or bluetoothd already said it closed: nothing to close or wait for
+    if (!_mayBeOpen || _closeConfirmed) {
+        [self closed];
+        return;
+    }
+    [_host closeChannel:_device psm:SDPLookupPSM];
+    // Bounded: holds the query so the completion always comes
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kCloseConfirmSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self->_done) return;
+        BBLog(@"SDP: bluetoothd did not confirm closing L2CAP PSM 1 within %.0f ms, going on", kCloseConfirmSeconds * 1000);
+        [self closed];
+    });
+}
+
+- (void)closed {
+    if (_done) return;
+    _done = YES;
+    id<SDPLookupChannelHost> host = _host;
+    if (host && host.channelClosedHandler == _ourHandler) host.channelClosedHandler = _previousHandler;
+    _ourHandler = nil;
+    _previousHandler = nil;
+    NSArray<dispatch_block_t> *waiters = [_closeWaiters copy];
+    [_closeWaiters removeAllObjects];
+    for (dispatch_block_t waiter in waiters) waiter();
+    void (^completion)(NSArray<NSNumber *> *, NSString *) = _completion;
+    _completion = nil;
+    if (!completion) return;
+    NSArray<NSNumber *> *channels = _channels;
+    NSString *detail = _detail;
+    if (_cancelled) {
+        // Never from inside the cancel call: whoever cancelled is in the middle of something
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(channels, detail); });
+    } else {
+        completion(channels, detail);
+    }
+}
+
+- (void)cancelWithTimeout:(double)timeoutSeconds completion:(dispatch_block_t)completion {
+    if (!_started || _done) {
+        if (completion) completion();
+        return;
+    }
+    if (!_finished) {
+        _cancelled = YES;
+        // An open request not answered yet may open PSM 1 any moment: closed with bluetoothd now all the same
+        if (_opening) _mayBeOpen = YES;
+        [self finishWithChannels:nil detail:@"cancelled"];
+    }
+    if (_done || timeoutSeconds <= 0) {
+        if (completion) completion();
+        return;
+    }
+    if (!completion) return;
+    __block BOOL ran = NO;
+    dispatch_block_t once = ^{
+        if (ran) return;
+        ran = YES;
+        completion();
+    };
+    [_closeWaiters addObject:once];
+    double wait = MIN(timeoutSeconds, kCloseConfirmSeconds);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), once);
+}
+
+@end
+
+@implementation ClassicSession (SDPLookup)
+
+- (SDPOverAirQuery *)queryRFCOMMChannelsOverAirForServiceUUID:(NSData *)uuid device:(NSUUID *)device timeout:(double)timeoutSeconds
+                                                   completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
+    SDPOverAirQuery *query = [[SDPOverAirQuery alloc] initWithHost:self device:device serviceUUID:uuid timeout:timeoutSeconds];
+    [query startWithCompletion:completion];
+    return query;
 }
 
 @end

@@ -58,13 +58,34 @@ extern const NSUInteger SDPLookupMaxContinuationBytes;   // 16
 - (void)cancel;
 @end
 
-@interface ClassicSession (SDPLookup)
-// Opens L2CAP PSM 1 to the device on this session, runs one SDPChannelQuery, then closes the channel and waits for bluetoothd
-// to confirm (kMsgChannelDisconnected, at most 0.3 s) before completion (main queue, once). Within timeoutSeconds in all,
-// whatever the headphones do; the channel is closed on every path that opened it. Uses the session's channelClosedHandler
-// meanwhile and puts the previous one back
-- (void)queryRFCOMMChannelsOverAirForServiceUUID:(NSData *)uuid device:(NSUUID *)device timeout:(double)timeoutSeconds
-                                      completion:(void (^)(NSArray<NSNumber *> *_Nullable channels, NSString *detail))completion;
+// What a query over the air needs of a Bluetooth session: L2CAP PSM 1 opened and closed, and bluetoothd's word that it closed
+// (kMsgChannelDisconnected). ClassicSession; the test (tools/codectest/sdp_refresh.m) puts a socketpair in its place
+@protocol SDPLookupChannelHost <NSObject>
+@property (nonatomic, copy, nullable) void (^channelClosedHandler)(uint16_t psm, int result);
+- (void)openChannel:(NSUUID *)device psm:(uint16_t)psm handler:(ChannelOpenHandler)handler;
+- (void)closeChannel:(NSUUID *)device psm:(uint16_t)psm;
+@end
+
+// One query over the air: PSM 1 opened on the host, one SDPChannelQuery run on it, PSM 1 closed and bluetoothd's confirmation
+// waited for (at most 0.3 s; none when it already said the channel closed) before completion (main queue, once). Within
+// timeoutSeconds in all, whatever the headphones do; the channel is closed on every path that opened it, or may have. Uses the
+// host's channelClosedHandler meanwhile and puts the previous one back. Main queue only
+@interface SDPOverAirQuery : NSObject
+- (instancetype)initWithHost:(id<SDPLookupChannelHost>)host device:(NSUUID *)device serviceUUID:(NSData *)uuid timeout:(double)timeoutSeconds;
+- (void)startWithCompletion:(void (^)(NSArray<NSNumber *> *_Nullable channels, NSString *detail))completion;
+// From start until PSM 1 is closed (confirmed, or waited for up to its limit) and completion given
+@property (nonatomic, readonly) BOOL active;
+// Ends the query now: its socket closed at once, PSM 1 closed with bluetoothd when it is (or an unanswered request may make
+// it) open. completion runs once bluetoothd confirms that close, or after timeoutSeconds (at most 0.3 s); synchronously when
+// nothing is open, the query is over, or timeoutSeconds <= 0. The query's own completion follows (main queue, never from
+// inside this call) with nil channels and "cancelled"
+- (void)cancelWithTimeout:(double)timeoutSeconds completion:(nullable dispatch_block_t)completion;
+@end
+
+@interface ClassicSession (SDPLookup) <SDPLookupChannelHost>
+// An SDPOverAirQuery on this session, started; the query to cancel it with
+- (SDPOverAirQuery *)queryRFCOMMChannelsOverAirForServiceUUID:(NSData *)uuid device:(NSUUID *)device timeout:(double)timeoutSeconds
+                                                   completion:(void (^)(NSArray<NSNumber *> *_Nullable channels, NSString *detail))completion;
 @end
 
 NS_ASSUME_NONNULL_END
