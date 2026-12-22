@@ -16,10 +16,10 @@ app_zip=$(bazel cquery $bazel_flags --output=files //App:BlueBloom 2>/dev/null |
 DEST=/Applications
 # First quit the running version so it hands the headphones back to macOS (the app treats SIGTERM as a normal quit)
 pkill -TERM -x BlueBloom || true
-for i in {1..20}; do pgrep -xq BlueBloom || break; sleep 0.5; done
-# If it has not quit after 10 seconds (stuck), force kill it; otherwise the open below would only bring the old process to the front
+for i in {1..40}; do pgrep -xq BlueBloom || break; sleep 0.5; done
+# Handing the headphones back takes up to about 13 seconds. If it has not quit after 20 seconds (stuck), force kill it; otherwise the open below would only bring the old process to the front
 if pgrep -xq BlueBloom; then
-    echo "Old version did not quit within 10 seconds, force killing it"
+    echo "Old version did not quit within 20 seconds, force killing it"
     pkill -KILL -x BlueBloom || true
     sleep 1
 fi
