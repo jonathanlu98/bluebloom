@@ -262,10 +262,11 @@ let poll = 0.05
 @MainActor func testVirtualInputs() {
     print("virtual-inputs")
     let virtual: UInt32? = kAudioDeviceTransportTypeVirtual, usb: UInt32? = kAudioDeviceTransportTypeUSB
-    expect(!MicrophoneHAL.isMicrophone(inputTransports: [virtual, virtual]), "only virtual inputs (BlackHole, Loopback) are no microphone")
-    expect(MicrophoneHAL.isMicrophone(inputTransports: [virtual, usb]), "a real one among them is")
-    expect(MicrophoneHAL.isMicrophone(inputTransports: []) && MicrophoneHAL.isMicrophone(inputTransports: [virtual, nil]),
-           "none reported, or one that cannot be read, counts as a microphone")
+    expect(!MicrophoneHAL.isMicrophone(inputTransports: [virtual, virtual], microphoneRunning: true), "only virtual inputs (BlackHole, Loopback) are no microphone")
+    expect(MicrophoneHAL.isMicrophone(inputTransports: [virtual, usb], microphoneRunning: false), "a real one among them is")
+    expect(MicrophoneHAL.isMicrophone(inputTransports: [virtual, nil], microphoneRunning: false), "one that cannot be read counts as a microphone")
+    expect(MicrophoneHAL.isMicrophone(inputTransports: [], microphoneRunning: true), "none reported counts while a microphone runs")
+    expect(!MicrophoneHAL.isMicrophone(inputTransports: [], microphoneRunning: false), "but not while none does (MediaRemoteUIService)")
 }
 
 // MARK: - Default devices around a call
