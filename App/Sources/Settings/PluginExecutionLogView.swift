@@ -54,7 +54,7 @@ struct PluginExecutionLogView: View {
                 if open { expanded.remove(entry.id) } else { expanded.insert(entry.id) }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    Image(systemName: open ? "chevron.down" : "chevron.forward")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.tertiary)
                         .frame(width: 10)
