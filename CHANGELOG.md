@@ -2,106 +2,52 @@
 
 All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0, and versions with a suffix such as 1.2.0-alpha.1, are pre-releases.
 
-## [1.2.0-alpha.4] - 2026-12-17
+## [1.2.0] - 2026-12-22
 
-The fourth 1.2.0 pre-release, collecting what came after `1.2.0-alpha.3`: LHDC V5 adaptive bitrate improvements (#12), a fix for ACL priority warmup on passive and power-cycle reconnects (#18), and headset plugin documentation updates (#14). Like earlier alphas, Blue Bloom's update check won't offer it to anyone. To go back, install 1.1.2 from Releases over this version.
-
-### Changed
-
-- LHDC V5 adaptive bitrate and tiers (#12, thanks to Ryan83602 for the idea of intermediate LHDC V5 bitrates and duration-normalized congestion checks):
-  - New 525, 550, 600, 700, 750, 800, 825 and 850 kbps tiers remove the single jump from 480/500 to 900 kbps that made the packet rate spike and fall back again and again. A new 1000 kbps tier can always be picked as a fixed bitrate; at 96 kHz adaptive bitrate can reach it too when the headphones don't limit the bitrate and the MTU allows it, while below 96 kHz adaptive bitrate still stops at 900 kbps, following Savitech's rules.
-  - Adaptive bitrate measures congestion in 10 ms units of audio, whatever the packet duration, and confirms it over a 60/125 ms window: a shallow or unconfirmed backlog holds off the next step up without causing a step down. LHDC V5 now tries a step up after 4 seconds (8 seconds when recovering slowly), and quality changes take effect in place, mid-stream.
-  - The encoder checks the exact frame size against the MTU. The 16 AOSP Rust reference digests still match byte for byte, and an independent LHDC V5 decoder confirmed every fixed tier from 525 to 1000 kbps and adaptive switches mid-stream.
-- Codec discovery and UI: one A2DP endpoint (SEID) can now match several codecs, preferring endpoints with usable sample rates. The menu and Settings only offer codecs with usable sample rates, and the dropout hint for high fixed bitrates and the Adaptive explanation in Settings show only where they help.
-
-### Fixed
-
-- ACL priority warmup on passive and power-cycle reconnects (#18): with *Inherit the link priority from macOS* on (Settings › Advanced › Experiments), turning the headphones off and on or letting them reconnect on their own no longer skips the native silence warmup because Blue Bloom raced macOS with `openChannel` (PSM 25) every 40 ms. Blue Bloom now waits for macOS to set up the link and takes over in place after the native silence warmup. It returns to Standby if the link drops unexpectedly, falls back after 8 seconds without audio, and skips the passive takeover once after it fails, so a failure can't turn into a disconnect loop.
-- Docs (#14): updated `huawei-freebuds-sound-quality.bbplugin` and its documentation to note that it was tested on HUAWEI FreeBuds Pro 5 (firmware 7.0.0.350).
-
-### How to help
-
-- **LHDC V5 (#12)**: the 525–850 and 1000 kbps tiers still need testing with more real LHDC V5 headphones and firmware. Please check whether Adaptive plays smoothly and whether it still jumps back and forth between 500 and 900 kbps. If your headphones' firmware doesn't accept the intermediate bitrates, switch back to a standard fixed tier (320, 500 or 900 kbps) and share your Diagnostics zip in #12.
-- **BLE coexistence and reconnects (#18)**: with *Inherit the link priority from macOS* on, please check whether turning the headphones off and on, or letting them reconnect on their own, still keeps Bluetooth LE peripherals smooth, and report in #18.
-
-### Known issues
-
-- The intermediate LHDC V5 bitrates and 1000 kbps haven't been tested with headphones from several brands yet (#12).
-- Otherwise the same as 1.2.0-alpha.3 and 1.2.0-alpha.2.
-
-## [1.2.0-alpha.3] - 2026-12-15
-
-The third 1.2.0 pre-release, combining the experimental LHDC V5 track (`1.2.0-alpha.2`) with the latest `main` fixes (#15, #18) and the new headset plugin system (#14). Like earlier alphas, Blue Bloom's update check won't offer it to anyone. To go back, install 1.1.2 from Releases over this version.
+Calls through the headphones, headphone buttons as media keys, headset plugins with Plugin Studio, and experimental LHDC V5. This version brings together the 1.2.0 pre-releases (alpha.1 to alpha.4) and the changes since. It doesn't change the Blue Bloom audio device or the AWDL helper, so there is nothing to update after you open it.
 
 ### Added
 
-- Headset plugin system (format 3, #14): declarative `.bbplugin` files supporting RFCOMM SPP and vendor services, reusable frame templates and checksums (`xor8`, `crc16-xmodem`), native menu bar controls (`toggle`, `choice`, `slider`, `stepper`, `action`), linked control refresh (`refreshControls`), `beforeCodecSelection` hooks (`when`, `then`, `success`, `importance`, `retry`, `backoff`), a per-device serial control channel, health monitoring, and multi-language labels across 8 languages.
-- Plugin Studio and Settings › Plugins: resizable 3-column editor for creating and inspecting format 3 plugins visually or as JSON, with a live 348 pt menu bar preview, offline Dry Run and Mock RX testing, legacy command migration, execution diagnostics, and full 8-language localization.
-- Bundled 8-language example plugins in `docs/plugins/`: `focal-bathys.bbplugin` (ANC/Transparency, ANC Strength, Logo Backlight, Custom EQ, 5-band EQ sliders and flat reset — tested on Focal Bathys) and `huawei-freebuds-sound-quality.bbplugin` (sound-quality priority hook for LDAC — tested on HUAWEI FreeBuds Pro 5).
-- Bluetooth LE HID coexistence improvements and experimental switches in Settings › Advanced › Experiments (#18): eased Bluetooth LE mouse and keyboard coexistence, added opt-in switches for native A2DP silence warmup (ACL high-priority inheritance) and 2-DH3 packet cap, and included coexistence status in Diagnostics.
+- **Use the headphones for calls** (Settings › Playback, off by default; thanks to emanueldan, #17): while an app uses a microphone, Blue Bloom pauses the music and hands the headphones to macOS, which connects them as for any call and makes them the default output and input, so the call gets their microphone and speaker. 5 seconds after the microphone is free, Blue Bloom takes them back and resumes the music if it was playing when the call started.
+- **Headphone buttons as media keys** (Settings › Playback, off by default; thanks to emanueldan, #16): for players that ignore the headphone buttons, Blue Bloom sends them as the keyboard's media keys, which macOS routes to whatever app is playing. It needs the Accessibility permission, asked for when you turn it on, and a press wakes a sleeping display. Off, the buttons go through MediaRemote as before.
+- LHDC V5, experimental (#12, thanks to Ryan83602 for the intermediate bitrates and duration-normalized congestion checks): 44.1, 48 and 96 kHz at 24-bit (16-bit when the headphones only take that), always within the bitrate range the headphones declare. Adaptive runs from 256 kbps (240 at 44.1 kHz) to 900 kbps, and at 96 kHz up to 1000 kbps when the headphones and the MTU allow it. Fixed bitrates go from 320 to 1000 kbps, with intermediate 525–850 kbps tiers so Adaptive no longer jumps straight from 500 to 900 kbps. Adaptive bitrate measures congestion in 10 ms units of audio whatever the packet duration, and changes quality in place, mid-stream. The encoder is a C port of the one in Android with byte-identical output (`bazel run //tools/codectest:lhdcv5_conformance`), checks the exact frame size against the MTU, and an independent LHDC V5 decoder accepted every fixed tier and adaptive switches. Automatic mode takes over headphones that support it; Settings › Codecs labels it Experimental. Earlier LHDC versions (3.0, 4.0) and LHDC low latency mode aren't supported.
+- Headset plugins (format 3, #14): declarative `.bbplugin` files that add the headphones' own controls to the menu bar (`toggle`, `choice`, `slider`, `stepper`, `action`) over RFCOMM serial port or vendor services, with reusable frame templates and checksums (`xor8`, `crc16-xmodem`), linked control refresh, `beforeCodecSelection` hooks with retries, health monitoring and labels in 8 languages. Settings › Plugins installs, turns on and off and inspects them.
+- Plugin Studio (Settings › Plugins): a resizable editor for building format 3 plugins visually or as JSON, with a live menu bar preview, an offline Dry Run pane for stepping through commands and mock replies without headphones, legacy command migration and execution diagnostics.
+- Example plugins in `docs/plugins/`: `focal-bathys.bbplugin` (ANC and Transparency, ANC strength, logo backlight, custom and 5-band EQ; tested on Focal Bathys) and `huawei-freebuds-sound-quality.bbplugin` (sound-quality priority for LDAC; tested on HUAWEI FreeBuds Pro 5, firmware 7.0.0.350).
+- **Inherit the link priority from macOS** (Settings › Advanced › Bluetooth Link, on by default; #18): before taking over the headphones, Blue Bloom plays a moment of silence through macOS so their link may keep its high priority, which helps Bluetooth LE mice and keyboards on the same radio. It also works when the headphones reconnect on their own or are turned off and on, and falls back safely if macOS doesn't set up the link. Changing it reconnects the headphones.
+- Bluetooth LE mouse and trackpad coexistence (#18): while a Bluetooth LE pointer shares the radio, SBC and aptX send shorter 2-DH3 packets and adaptive bitrate recovers more slowly. Diagnostics include the coexistence state.
 
 ### Changed
 
-- Fewer wakeups while streaming from the virtual audio device (thanks to emanueldan, #15), and reset the virtual device fetch interval whenever a stream starts or resumes.
-
-### Fixed
-
-- Gracefully close active RFCOMM command channels before disconnecting the Bluetooth baseband link or entering macOS sleep, preventing Qualcomm ADK 6.4 headphones (observed on Focal Bathys) from leaking their single GAIA SPP slot and rejecting later RFCOMM opens (`reason 927`).
-- Silence per-control errors when automatic startup queries hit a closed or unreachable channel, circuit-break remaining queued automatic queries, and show a single compact retry notice with diagnostics.
-
-### How to help
-
-- **Headset plugins (#14)**: try installing an example plugin or building one in Settings › Plugins › Plugin Studio, and report results (especially HUAWEI FreeBuds LDAC switching and other brands' RFCOMM behavior) with Diagnostics.
-- **BLE mouse/keyboard coexistence (#18)**: if you experience stuttering with Bluetooth LE peripherals (including with AAC), try the switches in Settings › Advanced › Experiments (Option-click the version in Settings › About to reveal Experiments) and share your Diagnostics zip in #18.
-
-### Known issues
-
-- Same as 1.2.0-alpha.2.
-
-## [1.2.0-alpha.2] - 2026-12-10
-
-The second pre-release for trying LHDC V5 (#12). Like the first, Blue Bloom's update check won't offer it to anyone. To go back, install 1.1.2 from Releases over this version.
-
-### Changed
-
-- Adaptive bitrate (SBC, AAC and LHDC V5) tries higher bitrates more carefully:
-  - A step up that drops back at any point of its 30-second trial (60 seconds with Wi-Fi on 2.4 GHz) counts as failed, not only one that drops back within 3 seconds. Each bitrate keeps its own record.
-  - A bitrate that keeps failing is tried less and less often. For a big step, such as LHDC V5 from 480 to 900 kbps, that now goes up to every 30 minutes instead of every 5.
-  - Bitrates that failed are tried again soon when your Mac's Wi-Fi leaves 2.4 GHz or turns off, when you change a bitrate setting, and when the headphones connect again after 10 minutes or more.
-
-### Fixed
-
-- The headphones list could show the same headphones twice, both checked (#12).
-
-### How to help
-
-If you have LHDC V5 headphones, please tell us how they do in #12 or with the **Headphones report** form, with the zip from Settings › Advanced › Export Diagnostics…. If playback isn't smooth, it helps a lot to compare a few minutes of each, using the menu next to the codec badge: Codec › AAC, then LHDC V5 at a fixed 900 kbps and at 320 kbps. Which ones play smoothly tells us whether the link or adaptive bitrate is the limit.
-
-### Known issues
-
-- LHDC V5 has been tried with one pair of headphones so far (#12): it works, but adaptive bitrate kept falling back from 900 kbps on that Mac, and playback wasn't as smooth as with macOS's own AAC, especially with Wi-Fi on 2.4 GHz. We're looking into it.
-- Otherwise the same as 1.2.0-alpha.1.
-
-## [1.2.0-alpha.1] - 2026-12-09
-
-A pre-release for trying LHDC V5 (#12). Blue Bloom's update check only looks at stable versions: it won't offer this one to anyone, and once 1.2.0 is out it will offer that to you. To go back, install 1.1.2 from Releases over this version.
-
-### Added
-
-- LHDC V5, experimental (#12): 44.1, 48 and 96 kHz at 24-bit (16-bit when the headphones only take that), with Adaptive (256–900 kbps, 240–900 at 44.1 kHz) or a fixed 900, 500 or 320 kbps (480 and 320 at 44.1 kHz), always within the range the headphones declare. Automatic mode takes over headphones that support it. The encoder is a C port of the one in Android and produces byte-identical output, checked by a new conformance test (`bazel run //tools/codectest:lhdcv5_conformance`); it has not been tested with real headphones yet, so Settings › Codecs labels it Experimental. Earlier LHDC versions (3.0, 4.0) and LHDC low latency mode are not supported.
-
-### Changed
-
+- Adaptive bitrate (SBC, AAC and LHDC V5) tries higher bitrates more carefully: a step up that falls back at any point of its 30-second trial (60 seconds with Wi-Fi on 2.4 GHz) counts as failed, each bitrate keeps its own record, and one that keeps failing is tried less and less often (up to every 30 minutes for a big step). Failed bitrates are tried again soon when Wi-Fi leaves 2.4 GHz or turns off, when you change a bitrate setting, and when the headphones reconnect after 10 minutes or more.
+- Fewer wakeups while streaming from the Blue Bloom audio device, to save power (thanks to emanueldan, #15).
+- One A2DP endpoint can now match several codecs, preferring endpoints with usable sample rates. The menu and Settings only offer codecs with usable sample rates, and show the dropout hint for high fixed bitrates and the Adaptive explanation only where they help.
 - Settings › Codecs › Priority no longer shows the company behind each codec.
 
-### How to help
+### Fixed
 
-If you have LHDC V5 headphones, please tell us how they do in #12 or with the **Headphones report** form, whether LHDC V5 works or not: the model, whether it connects and plays, which quality you picked, and the zip from Settings › Advanced › Export Diagnostics…. If LHDC V5 doesn't work, turn it off in Settings › Codecs › Priority and Blue Bloom uses the next codec your headphones support.
+- Headphones that only speak AVDTP 1.2, such as the Ruark MR1, couldn't connect: Blue Bloom now asks them with `GET_CAPABILITIES` (#19).
+- Adaptive bitrate no longer steps down right after playback starts or resumes from idle because audio queued up while the headphones were still accepting the stream (seen with SBC XQ on the Ruark MR1, #19). Real congestion still steps down.
+- Headphone buttons did nothing on some headphones (Sony WH-1000XM5): Blue Bloom misread their AVRCP commands. It now reads them correctly and presents itself as a full AVRCP 1.4 player, so the headphones follow the playback status and send their presses (thanks to emanueldan, #13).
+- Headset controls on headphones that move their serial port between RFCOMM channels (Focal Bathys) failed with result 913: Blue Bloom now asks the headphones for the current channel over SDP and tries once more. Commands reuse one channel per pair of headphones, and their startup reads wait while the headphones are handed to macOS for a call.
+- Blue Bloom closes every RFCOMM command channel before it disconnects the headphones or the Mac sleeps, so headphones with a single control slot (Qualcomm ADK 6.4, seen on Focal Bathys) no longer refuse later connections (`reason 927`).
+- When automatic plugin queries hit a closed or unreachable channel, Blue Bloom stops the remaining ones and shows a single retry notice instead of an error per control.
+- The switch next to a plugin in Settings › Plugins snapped back when clicked.
+- `log stream` processes left running by an earlier run that crashed or was force quit are ended, and Blue Bloom stops its own when it quits (thanks to emanueldan, #13).
+- The headphones list could show the same headphones twice, both checked (#12).
 
 ### Known issues
 
-- LHDC V5 has not been tested with real headphones yet.
-- Otherwise the same as 1.1.2.
+- While a call uses the headphones, music pauses, and handing them over takes a few seconds: the first moments of the call use the Mac's microphone and speakers. Without **Use the headphones for calls**, other apps can't use the headphones' microphone while Blue Bloom is connected.
+- LHDC V5 is experimental, and the intermediate bitrates and 1000 kbps haven't been tested with headphones from several brands yet (#12). If your headphones' firmware doesn't accept them, pick a standard fixed tier (320, 500 or 900 kbps).
+- While a player holds the Blue Bloom device exclusively, macOS moves the Mac's sound output to another device (the built-in speakers, say): other apps and alerts play there, and the volume keys act on that device. Change the headphones' volume with the player's volume or the headphones' buttons.
+- When Blue Bloom converts the sample rate, the player still reports its own output as lossless at the track's rate, and Settings › Audio shows the device's rate; neither shows the conversion.
+- Exclusive mode was tested with Roon; other players may behave differently.
+- The app is not signed with an Apple Developer ID or notarized. macOS blocks it the first time; allow it in System Settings › Privacy & Security. After each update macOS asks for Bluetooth access again, and for the Accessibility permission if **Headphone buttons as media keys** is on.
+- Connecting was tested on macOS 27 mostly with Focal Bathys and Sony WH-1000XM4 and WH-1000XM5 headphones; other headphones may behave differently (#2).
+- After Blue Bloom disconnects them, some headphones (observed with Focal Bathys) can't be reached for 20 to 35 seconds.
+- On Macs with shared Wi-Fi and Bluetooth radios, macOS AWDL/Wi-Fi Aware discovery (AirDrop/AirPlay) and Bluetooth scans can still cause dropouts unless "Pause AirDrop and AirPlay while streaming" is enabled in Settings › Advanced, and System Settings › Bluetooth still runs Classic inquiry while open (#4, #9).
+- With LDAC, Adaptive can switch back and forth between two bitrates on some headphones (#8).
 
 ## [1.1.2] - 2026-12-04
 
