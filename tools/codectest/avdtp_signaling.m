@@ -150,6 +150,7 @@ static IOBluetoothSDPServiceRecord *Record(NSString *serviceClass, id _Nullable 
 
 @interface FakeDevice : NSObject
 @property (nonatomic, copy, nullable) id services;  // The SDP cache
+@property (nonatomic, copy) NSString *addressString;  // A2DPSource closes the RFCOMM command links to it on teardown
 @end
 
 @implementation FakeDevice
@@ -158,6 +159,7 @@ static IOBluetoothSDPServiceRecord *Record(NSString *serviceClass, id _Nullable 
 static IOBluetoothDevice *Device(id _Nullable services) {
     FakeDevice *device = [FakeDevice new];
     device.services = services;
+    device.addressString = @"aa-bb-cc-dd-ee-01";
     return (IOBluetoothDevice *)device;
 }
 
