@@ -971,8 +971,13 @@ typedef NS_ENUM(NSInteger, OperationKind) {
 }
 
 - (void)linkReady {
+    [self linkReadyRunningOnConnect:YES];
+}
+
+- (void)linkReadyRunningOnConnect:(BOOL)onConnect {
     _linkUp = YES;
     [self clearReadFailure];
+    if (!onConnect) return;
     for (NSString *key in [_byKey.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         HeadsetControl *control = _byKey[key];
         if (!control.hasState) continue;

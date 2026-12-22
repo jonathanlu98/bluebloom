@@ -70,6 +70,9 @@ NS_ASSUME_NONNULL_BEGIN
 // longer the current headphones, no longer left to macOS). Ready counts once per connection: calling it again does nothing
 // until systemLinkLost
 - (void)systemLinkReady;
+// The same, choosing whether the controls' onConnect reads and restores run now (NO while macOS has the headphones only for a
+// call: the controls work by hand, and are read once Blue Bloom has the headphones again)
+- (void)systemLinkReadyRunningOnConnect:(BOOL)onConnect NS_SWIFT_NAME(systemLinkReady(runningOnConnect:));
 - (void)systemLinkLost;
 // The commands for these headphones changed (one switched off, a plugin switched on, off or moved): the running session
 // takes the plan anew from commandPlanProvider for its later moments and its reports

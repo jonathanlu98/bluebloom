@@ -227,6 +227,8 @@ extern const double HeadsetControlMaxQueueSeconds;   // 10: an operation that wa
 - (void)restoreValue:(id)value forControl:(NSString *)key;
 // The link to the headphones is ready (linkReady): controls read or written as their onConnect says
 - (void)linkReady;
+// The same; onConnect NO leaves the onConnect reads and restores out (the user's own operations work as after linkReady)
+- (void)linkReadyRunningOnConnect:(BOOL)onConnect NS_SWIFT_NAME(linkReady(runningOnConnect:));
 // The link is gone: everything waiting or under way is dropped
 - (void)linkLost;
 @property (nonatomic, readonly) BOOL linkUp;

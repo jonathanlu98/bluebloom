@@ -703,7 +703,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
 
 - (void)forceSystemOffLink:(NSUInteger)generation {
     __weak typeof(self) weakSelf = self;
-    [self closeRFCOMMChannelsThen:^{
+    [self closeRFCOMMChannelsBeforeDisconnectThen:^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_stopping || generation != strongSelf->_takeoverGeneration || strongSelf->_state != SourceStateReconnecting) return;
         strongSelf->_takeoverTicks = mach_absolute_time();
@@ -896,7 +896,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
     [self resetHandsfree];
     [self resetAvrcp];
     __weak typeof(self) weakSelf = self;
-    [self closeRFCOMMChannelsThen:^{
+    [self closeRFCOMMChannelsBeforeDisconnectThen:^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_stopping || strongSelf->_state != SourceStateReconnecting) return;
         [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];
@@ -1237,7 +1237,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
     }
     BBLog(@"The headphones closed every channel but their link is still up (as when they power off), releasing it");
     __weak typeof(self) weakSelf = self;
-    [self closeRFCOMMChannelsThen:^{
+    [self closeRFCOMMChannelsBeforeDisconnectThen:^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_stopping || strongSelf->_state != SourceStateConnecting) return;
         [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];
@@ -2156,6 +2156,18 @@ static NSMutableDictionary<NSString *, HeadsetCommandReport *> *NotRunReports(NS
     if (block) block();
 }
 
+// The same before forcing the baseband link down (cancelConnection): also the RFCOMM channel HeadsetCommandSender may hold on
+// these headphones for the app while macOS has them (controls, buttons), which this session's own link knows nothing of. Both
+// close at once; block runs when both are confirmed (or timed out), synchronously (0 ms) when neither has anything open
+- (void)closeRFCOMMChannelsBeforeDisconnectThen:(dispatch_block_t)block {
+    __block NSInteger pending = 2;
+    dispatch_block_t part = ^{
+        if (--pending == 0 && block) block();
+    };
+    [self closeRFCOMMChannelsThen:part];
+    [HeadsetCommandSender closeConnectionsToAddress:_address ?: _device.addressString ?: @"" completion:part];
+}
+
 // The link is going away: what was asked for and not run yet will not be
 - (void)dropQueuedCommands {
     NSArray<NSArray *> *queued = [_queuedCommands copy];
@@ -2200,7 +2212,7 @@ static NSMutableDictionary<NSString *, HeadsetCommandReport *> *NotRunReports(NS
     // The commands' channel goes with the link, and so do the channel numbers found on it (looked up again after it).
     // Wait for RFCOMM DISC confirmation (or grace timeout) before forcing the baseband disconnect
     __weak typeof(self) weakSelf = self;
-    [self closeRFCOMMChannelsThen:^{
+    [self closeRFCOMMChannelsBeforeDisconnectThen:^{
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_stopping || strongSelf->_state != SourceStateReconnecting) return;
         [strongSelf->_raceSessions[0] cancelConnection:strongSelf->_uuid];

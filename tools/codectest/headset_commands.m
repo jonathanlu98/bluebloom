@@ -1228,15 +1228,8 @@ static void TestRunner3(void) {
 }
 
 @interface HeadsetCommandSender (Testing)
-- (void)runOnSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address
-            commands:(NSArray<HeadsetCommand *> *)commands state:(nullable HeadsetState *)state
-          invalidate:(nullable dispatch_block_t)invalidate
-          completion:(nullable void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion;
-- (void)runOnSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address
-            commands:(NSArray<HeadsetCommand *> *)commands state:(nullable HeadsetState *)state
-              budget:(double)budgetOverride
-          invalidate:(nullable dispatch_block_t)invalidate
-          completion:(nullable void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion;
++ (void)setTransportFactoryForTesting:(nullable id<HeadsetCommandTransport> _Nullable (^)(NSString *address))factory;
++ (void)setBatchBudgetForTesting:(double)seconds;
 @end
 
 static void OpenLinkOnChannel(HeadsetCommandLink *link, FakeHeadphones *headphones, uint8_t channel) {
@@ -1411,66 +1404,65 @@ static void TestGracefulCloseAndDiagnostics(void) {
         [link close];
     }
 
-    // 8. HeadsetCommandSender waits for graceful RFCOMM close confirmation before invoking completion and invalidating
+    // 8. HeadsetCommandSender (nothing kept between batches, as `bluebloom send`) waits for graceful RFCOMM close confirmation
+    // before invoking completion and ending its session
     {
         FakeHeadphones *headphones = [FakeHeadphones new];
         headphones.serialPortChannel = 7;
         headphones.closeAckDelaySeconds = 0.04;
         HeadsetPlugin *plugin = Read(Plugin(@"", @"{\"trigger\": \"appQuitting\", \"steps\": [{\"send\": \"5A 01\"}]}"), NULL);
-        HeadsetCommandSender *sender = [HeadsetCommandSender new];
+        HeadsetCommandSender.linkIdleSeconds = 0;
+        [HeadsetCommandSender setTransportFactoryForTesting:^id<HeadsetCommandTransport>(NSString *address) { return headphones; }];
         __block BOOL completed = NO;
         __block NSDictionary<NSString *, HeadsetCommandReport *> *gotReports = nil;
+        __block BOOL stillOpenAtCompletion = YES;
         NSDate *start = [NSDate date];
-        [sender runOnSession:headphones device:[NSUUID UUID] address:@"aa:bb:cc:dd:ee:01" commands:plugin.commands state:nil invalidate:^{
-            [headphones.timeline addObject:@"sessionInvalidate"];
-        } completion:^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
+        [HeadsetCommandSender sendCommands:plugin.commands toAddress:@"aa-bb-cc-dd-ee-01" state:nil reportCompletion:^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
             gotReports = reports;
             [headphones.timeline addObject:@"senderCompletion"];
+            stillOpenAtCompletion = [HeadsetCommandSender hasOpenChannelToAddress:@"aa:bb:cc:dd:ee:01"];
             completed = YES;
         }];
         while (!completed && -start.timeIntervalSinceNow < 2.0) Spin(0.005);
         double elapsed = -start.timeIntervalSinceNow;
-        Check(completed && gotReports[@"test.plugin#0"].outcome == HeadsetCommandOutcomeSent &&
-              [headphones.timeline isEqualToArray:(@[@"closeRFCOMM:7", @"rfcommClosed:7", @"senderCompletion", @"sessionInvalidate"])] &&
-              elapsed >= 0.03 && elapsed < 0.14,
-            [NSString stringWithFormat:@"HeadsetCommandSender waits for graceful RFCOMM close before completion and invalidate (%.3f s)", elapsed]);
+        Check(completed && gotReports[@"test.plugin#0"].outcome == HeadsetCommandOutcomeSent && !stillOpenAtCompletion &&
+              [headphones.timeline isEqualToArray:(@[@"closeRFCOMM:7", @"rfcommClosed:7", @"senderCompletion"])] &&
+              elapsed >= 0.03 && elapsed < 0.3,
+            [NSString stringWithFormat:@"HeadsetCommandSender waits for graceful RFCOMM close before completion (%.3f s)", elapsed]);
+        [HeadsetCommandSender setTransportFactoryForTesting:nil];
     }
 
-    // 9. HeadsetCommandSender budget timeout keeps runner/link alive through graceful close, fires completion + invalidate, and unblocks next batch
+    // 9. HeadsetCommandSender budget timeout reports budgetExceeded, and the next batch for the same headphones still runs
     {
-        FakeHeadphones *headphones1 = [FakeHeadphones new];
-        headphones1.serialPortChannel = 7;
-        headphones1.closeAckDelaySeconds = 0.03;
-        FakeHeadphones *headphones2 = [FakeHeadphones new];
-        headphones2.serialPortChannel = 7;
-        headphones2.closeAckDelaySeconds = 0.01;
+        FakeHeadphones *headphones = [FakeHeadphones new];
+        headphones.serialPortChannel = 7;
+        headphones.closeAckDelaySeconds = 0.03;
         HeadsetPlugin *slowPlugin = Read(Plugin(@"", @"{\"trigger\": \"wake\", \"steps\": [{\"send\": \"5A 01\"}, {\"expect\": \"5A 00\", \"timeout\": 1.0}]}"), NULL);
         HeadsetPlugin *nextPlugin = Read(Plugin(@"", @"{\"trigger\": \"wake\", \"steps\": [{\"send\": \"5A 02\"}]}"), NULL);
-        HeadsetCommandSender *sender1 = [HeadsetCommandSender new];
-        HeadsetCommandSender *sender2 = [HeadsetCommandSender new];
-        __block BOOL firstCompleted = NO, firstInvalidated = NO, secondCompleted = NO;
+        HeadsetCommandSender.linkIdleSeconds = 0;
+        [HeadsetCommandSender setTransportFactoryForTesting:^id<HeadsetCommandTransport>(NSString *address) { return headphones; }];
+        [HeadsetCommandSender setBatchBudgetForTesting:0.08];
+        __block BOOL firstCompleted = NO, secondCompleted = NO;
         __block NSDictionary<NSString *, HeadsetCommandReport *> *firstReports = nil;
         __block NSDictionary<NSString *, HeadsetCommandReport *> *secondReports = nil;
         NSDate *start = [NSDate date];
-        [sender1 runOnSession:headphones1 device:[NSUUID UUID] address:@"aa:bb:cc:dd:ee:01" commands:slowPlugin.commands state:nil budget:0.08 invalidate:^{
-            firstInvalidated = YES;
-            [headphones1.timeline addObject:@"sessionInvalidate"];
-            // Simulate WaitingBatches releasing the next queued batch for the same address
-            [sender2 runOnSession:headphones2 device:[NSUUID UUID] address:@"aa:bb:cc:dd:ee:01" commands:nextPlugin.commands state:nil invalidate:nil
-                       completion:^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
-                secondReports = reports;
-                secondCompleted = YES;
-            }];
-        } completion:^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
+        [HeadsetCommandSender sendCommands:slowPlugin.commands toAddress:@"aa:bb:cc:dd:ee:01" state:nil reportCompletion:^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
             firstReports = reports;
-            [headphones1.timeline addObject:@"senderCompletion"];
+            [headphones.timeline addObject:@"senderCompletion"];
             firstCompleted = YES;
         }];
+        [HeadsetCommandSender sendCommands:nextPlugin.commands toAddress:@"aa:bb:cc:dd:ee:01" state:nil reportCompletion:^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
+            secondReports = reports;
+            secondCompleted = YES;
+        }];
         while (!secondCompleted && -start.timeIntervalSinceNow < 2.0) Spin(0.005);
-        Check(firstCompleted && firstInvalidated && firstReports[@"test.plugin#0"].failure == HeadsetFailureBudgetExceeded &&
-              [headphones1.timeline isEqualToArray:(@[@"closeRFCOMM:7", @"rfcommClosed:7", @"senderCompletion", @"sessionInvalidate"])] &&
-              secondCompleted && secondReports[@"test.plugin#0"].outcome == HeadsetCommandOutcomeSent,
-            @"HeadsetCommandSender budget timeout completes graceful close, fires completion/invalidate, and unblocks next batch");
+        Check(firstCompleted && firstReports[@"test.plugin#0"].failure == HeadsetFailureBudgetExceeded &&
+              secondCompleted && secondReports[@"test.plugin#0"].outcome == HeadsetCommandOutcomeSent &&
+              [headphones.openRequests isEqualToArray:@[@7]] && [headphones.closed isEqualToArray:@[@7]],
+            [NSString stringWithFormat:@"HeadsetCommandSender budget timeout gives up the batch; the next batch runs on the same channel, closed once (%@)",
+                [headphones.timeline componentsJoinedByString:@", "]]);
+        [HeadsetCommandSender setBatchBudgetForTesting:0];
+        [HeadsetCommandSender setTransportFactoryForTesting:nil];
     }
 
     // 10. Switching ch 7 -> ch 8 while ch 7 close ack is still pending: closeWithTimeout: still closes active ch 8

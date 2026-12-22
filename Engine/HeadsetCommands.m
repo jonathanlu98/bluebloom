@@ -1,5 +1,6 @@
 #import "HeadsetCommands.h"
 #import "HeadsetControls.h"
+#import "SDPLookup.h"
 #import "BBLog.h"
 #include <math.h>
 #include <mach/mach_time.h>
@@ -50,6 +51,8 @@ static const double kMaxRetryBackoff = 4;
 static const double kRFCOMMGracefulCloseTimeout = 0.15;
 // Safety cleanup timeout when closing without a caller-specified grace window (prevents _closingChannel from lingering)
 static const double kRFCOMMCloseSafetyTimeout = 0.5;
+// A close that finds an open request unanswered waits this long for the answer (to close what it opens) before going on
+static const double kOpenSettleOnCloseSeconds = 1.0;
 // Remote close within this window after opening signals a firmware rejection (e.g. Bathys ADK 6.4 reason 927)
 static const double kRapidRemoteCloseMs = 500.0;
 // Bluetooth services that are not a plugin's to write to: hands-free and headset (both roles), AVRCP (both roles) and the
@@ -2448,6 +2451,13 @@ static NSSet<NSString *> *ProvidedKeys(HeadsetPlugin *plugin) {
 - (void)forgetChannel:(uint8_t)channel;
 // Closes the open channel but keeps the channels found (another service's channel is about to open on the same link)
 - (void)closeSocket;
+// The runner's open requests go through these, so a close while one is unanswered waits for its answer: asked for, given up
+// by the runner (no answer in time), answered. settleOpening: says whether the link wants what opened (a close came
+// meanwhile, or the request had been given up): then takeAnswer: closes it gracefully (or keeps it for the close that waits)
+- (void)beginOpening:(uint8_t)channel;
+- (void)abandonOpening:(uint8_t)channel;
+- (BOOL)settleOpening:(uint8_t)channel;
+- (void)takeAnswer:(uint8_t)channel result:(int)result fd:(int)fd mtu:(uint16_t)mtu service:(uint16_t)service16;
 @end
 
 // What a command's channel is looked up by: its service, the Serial Port service when it names none
@@ -2480,6 +2490,12 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     uint8_t _recentRemoteCloseChannel;
     double _recentRemoteCloseDurationMs;
     uint64_t _recentRemoteCloseTicks;
+    // An open request bluetoothd has not answered yet (0: none), closes waiting for its answer, requests given up whose
+    // answer is closed when it comes
+    uint8_t _openingChannel;
+    NSUInteger _openWaitGeneration;
+    NSMutableArray<dispatch_block_t> *_openWaiters;
+    NSMutableSet<NSNumber *> *_abandonedOpens;
 }
 
 - (instancetype)initWithSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address {
@@ -2491,6 +2507,8 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         _channels = [NSMutableDictionary dictionary];
         _closeCompletions = [NSMutableArray array];
         _timedOutCloses = [NSMutableDictionary dictionary];
+        _openWaiters = [NSMutableArray array];
+        _abandonedOpens = [NSMutableSet set];
         _lastRemoteCloseDurationMs = -1;
         __weak typeof(self) weakSelf = self;
         _session.rfcommClosedHandler = ^(uint8_t channel, int result) {
@@ -2501,7 +2519,70 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
 }
 
 - (BOOL)hasOpenChannel {
-    return _channel != 0 || _closingChannel != 0;
+    return _channel != 0 || _closingChannel != 0 || _openingChannel != 0;
+}
+
+- (void)beginOpening:(uint8_t)channel {
+    if (_openingChannel && _openingChannel != channel) [_abandonedOpens addObject:@(_openingChannel)];
+    _openingChannel = channel;
+}
+
+- (void)abandonOpening:(uint8_t)channel {
+    if (channel != _openingChannel) return;
+    [_abandonedOpens addObject:@(channel)];
+    _openingChannel = 0;
+    _openWaitGeneration++;
+    [self runOpenWaiters];
+}
+
+- (BOOL)settleOpening:(uint8_t)channel {
+    if (channel && channel == _openingChannel) {
+        _openingChannel = 0;
+        _openWaitGeneration++;
+        return _openWaiters.count > 0;
+    }
+    if ([_abandonedOpens containsObject:@(channel)]) {
+        [_abandonedOpens removeObject:@(channel)];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)takeAnswer:(uint8_t)channel result:(int)result fd:(int)fd mtu:(uint16_t)mtu service:(uint16_t)service16 {
+    if (fd >= 0) {
+        if (_openWaiters.count && _channel == 0 && _closingChannel == 0) {
+            // A close waits for this answer: it closes the channel as any open one, and hears bluetoothd confirm
+            [self opened:channel fd:fd mtu:mtu service:service16];
+        } else if (_channel == 0 && _closingChannel == 0) {
+            BBLog(@"RFCOMM channel %u opened after it was given up, closing it", channel);
+            [self opened:channel fd:fd mtu:mtu service:service16];
+            [self closeSocket];
+        } else {
+            // Another channel is open or closing on this link: closed without waiting, its confirmation absorbed
+            close(fd);
+            _timedOutCloses[@(channel)] = @(_timedOutCloses[@(channel)].unsignedIntegerValue + 1);
+            [_session closeRFCOMM:_device channel:channel];
+        }
+    }
+    [self runOpenWaiters];
+}
+
+- (void)runOpenWaiters {
+    if (!_openWaiters.count) return;
+    NSArray<dispatch_block_t> *waiters = [_openWaiters copy];
+    [_openWaiters removeAllObjects];
+    for (dispatch_block_t waiter in waiters) waiter();
+}
+
+- (void)scheduleOpenWaitTimeout {
+    NSUInteger generation = _openWaitGeneration;
+    // Bounded (kOpenSettleOnCloseSeconds): holds the link so the closes waiting are always answered
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kOpenSettleOnCloseSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self->_openWaitGeneration != generation || !self->_openingChannel) return;
+        BBLog(@"RFCOMM channel %u: the open request was not answered within %.0f ms of closing, closing without it", self->_openingChannel,
+            kOpenSettleOnCloseSeconds * 1000);
+        [self abandonOpening:self->_openingChannel];
+    });
 }
 
 - (uint8_t)channelForService:(NSString *)service {
@@ -2650,6 +2731,15 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
 - (void)closeWithTimeout:(double)timeoutSeconds completion:(nullable dispatch_block_t)completion {
     // The channels found belong to this connection: after a reconnect the headphones may list the services elsewhere
     [_channels removeAllObjects];
+    if (_openingChannel) {
+        // What the open request opens has to be closed too: first its answer, then the close as below
+        BOOL waits = timeoutSeconds > 0 && completion;
+        dispatch_block_t then = waits ? [completion copy] : nil;
+        [_openWaiters addObject:[^{ [self closeWithTimeout:timeoutSeconds completion:then]; } copy]];
+        [self scheduleOpenWaitTimeout];
+        if (!waits && completion) completion();
+        return;
+    }
     if (_channel == 0 && _closingChannel == 0) {
         if (completion) completion();
         return;
@@ -2736,6 +2826,23 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     }];
 }
 
+- (void)queryRFCOMMChannelsOverAirForServiceUUID:(NSString *)uuidText device:(NSUUID *)device address:(NSString *)address
+                                      completion:(void (^)(NSArray<NSNumber *> *, NSString *))completion {
+    NSData *uuid = [SDPLookupBytes serviceUUIDFromText:uuidText];
+    if (!uuid) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, @"the service UUID cannot be asked for"); });
+        return;
+    }
+    [self queryRFCOMMChannelsOverAirForServiceUUID:uuid device:device timeout:SDPLookupDefaultTimeout completion:completion];
+}
+
+- (void)checkLinkForAddress:(NSString *)address completion:(void (^)(NSUUID *, BOOL, NSString *))completion {
+    [self lookupRecordForAddress:address completion:^(ClassicDeviceRecord *record) {
+        // 2 while a link is up (see linkStateForAddress:); without one a channel request would fail anyway
+        completion(record.device, record.linkState == 2, record ? record.rfcommServicesDescription : @"(bluetoothd did not say)");
+    }];
+}
+
 @end
 
 @interface HeadsetCommandRunner ()
@@ -2750,7 +2857,10 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     NSMutableDictionary<NSString *, NSNumber *> *_outcomes;
     NSUInteger _index;
     NSUInteger _sent;
-    uint8_t _refusedChannel;   // Channel that could not be opened: later commands for it fail without trying again
+    // Channels that could not be opened, and why: later commands for them fail without trying again
+    NSMutableDictionary<NSNumber *, NSNumber *> *_refused;
+    // A refused channel was looked up over the air (SDP) once already: never twice in one batch
+    BOOL _airRefreshUsed;
     NSUInteger _openAttempts;
     NSUInteger _openGeneration;
     // The command being run
@@ -2763,7 +2873,6 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     NSMutableData *_received;  // What the headphones sent since the last send step
     BOOL _cancelled;
     BOOL _finished;
-    HeadsetFailureKind _refusedKind;   // Why _refusedChannel did not open
     // The command being run: why its last run failed, what it wrote last, what the last expect matched in
     HeadsetFailureKind _failure;
     NSString *_failureDetail;
@@ -2786,6 +2895,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         _outcomes = [NSMutableDictionary dictionary];
         _reports = [NSMutableDictionary dictionary];
         _received = [NSMutableData data];
+        _refused = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -2971,8 +3081,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
 - (BOOL)refuseForbiddenService:(uint16_t)service16 channel:(uint8_t)channel command:(HeadsetCommand *)command {
     if (!service16 || !IsForbiddenService16(service16) || !IsPluginCommand(command)) return NO;
     BBLog(@"%@: RFCOMM channel %u carries service 0x%04X, which plugins may not write to", [self label:command], channel, service16);
-    _refusedChannel = channel;
-    _refusedKind = HeadsetFailurePluginInvalid;
+    _refused[@(channel)] = @(HeadsetFailurePluginInvalid);
     [self failWith:HeadsetFailurePluginInvalid detail:[NSString stringWithFormat:@"RFCOMM channel %u carries service 0x%04X, which plugins may not write to", channel, service16]];
     [self conclude:HeadsetCommandOutcomeFailed];
     return YES;
@@ -2980,9 +3089,11 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
 
 - (void)openChannel:(uint8_t)channel {
     HeadsetCommand *command = _commands[_index];
-    if (channel == _refusedChannel) {
+    NSNumber *refusal = _refused[@(channel)];
+    if (refusal) {
+        HeadsetFailureKind kind = (HeadsetFailureKind)refusal.integerValue;
         BBLog(@"%@: RFCOMM channel %u could not be opened", [self label:command], channel);
-        [self failWith:_refusedKind detail:_refusedKind == HeadsetFailurePluginInvalid
+        [self failWith:kind detail:kind == HeadsetFailurePluginInvalid
             ? [NSString stringWithFormat:@"RFCOMM channel %u carries a service plugins may not write to", channel]
             : [NSString stringWithFormat:@"RFCOMM channel %u could not be opened", channel]];
         [self conclude:HeadsetCommandOutcomeFailed];
@@ -3001,14 +3112,14 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     NSUInteger generation = _openGeneration;
     __weak typeof(self) weakSelf = self;
     HeadsetCommandLink *link = _link;
+    [link beginOpening:channel];
     [link.session openRFCOMM:link.device channel:channel handler:^(int result, uint16_t mtu, uint16_t service16, int fd) {
+        BOOL linkWantsIt = [link settleOpening:channel];
         typeof(self) strongSelf = weakSelf;
-        if (!strongSelf || strongSelf->_openGeneration != generation || [strongSelf stopped]) {
-            // An answer that came after the request was given up: nobody uses this channel
-            if (fd >= 0) {
-                close(fd);
-                [link.session closeRFCOMM:link.device channel:channel];
-            }
+        if (linkWantsIt || !strongSelf || strongSelf->_openGeneration != generation || [strongSelf stopped]) {
+            // An answer that came after the request was given up, or while the link is being closed: nobody uses this
+            // channel, and the link closes it gracefully (the close waiting for it hears bluetoothd confirm)
+            [link takeAnswer:channel result:result fd:fd mtu:mtu service:service16];
             return;
         }
         [strongSelf channel:channel opened:result mtu:mtu service:service16 fd:fd];
@@ -3017,6 +3128,8 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_openGeneration != generation || [strongSelf stopped]) return;
         strongSelf->_openGeneration++;
+        // Its answer may still come: the link closes what it opens then
+        [link abandonOpening:channel];
         [strongSelf channel:channel opened:-1 mtu:0 service:0 fd:-1];
     });
 }
@@ -3037,12 +3150,8 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kOpenRetryInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weakSelf openThenRun]; });
             return;
         }
-        BBLog(@"%@: RFCOMM channel %u did not open (%@)", [self label:command], channel, why);
-        [_link forgetChannel:channel];
-        _refusedChannel = channel;
-        _refusedKind = result == -1 ? HeadsetFailureOpenTimeout : HeadsetFailureChannelRefused;
-        [self failWith:_refusedKind detail:[NSString stringWithFormat:@"RFCOMM channel %u: %@", channel, why]];
-        [self conclude:HeadsetCommandOutcomeFailed];
+        if (result == kChannelBusy && [self refreshRefusedChannel:channel overAirFor:command]) return;
+        [self channel:channel refused:result why:why];
         return;
     }
     if (IsForbiddenService16(service16) && IsPluginCommand(command)) {
@@ -3058,6 +3167,76 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         service16 ? [NSString stringWithFormat:@"0x%04X", service16] : @"not reported", mtu);
     [self listen];
     [self runSteps];
+}
+
+// The channel did not open: commands for it in this batch fail without asking again
+- (void)channel:(uint8_t)channel refused:(int)result why:(NSString *)why {
+    HeadsetCommand *command = _commands[_index];
+    BBLog(@"%@: RFCOMM channel %u did not open (%@)", [self label:command], channel, why);
+    [_link forgetChannel:channel];
+    HeadsetFailureKind kind = result == -1 ? HeadsetFailureOpenTimeout : HeadsetFailureChannelRefused;
+    _refused[@(channel)] = @(kind);
+    [self failWith:kind detail:[NSString stringWithFormat:@"RFCOMM channel %u: %@", channel, why]];
+    [self conclude:HeadsetCommandOutcomeFailed];
+}
+
+// Result 913 on a channel found by the command's service: the headphones may have moved the service since bluetoothd last
+// looked (Qualcomm ADK headphones such as the Focal Bathys move their Serial Port record between channels each time its
+// channel is closed, and bluetoothd's list is as old as the link). Ask the headphones themselves over SDP (SDPLookup.h) and
+// try once on the channel they name. Once per batch at most: a second refusal is final, so this can never loop. Not for a
+// channel the command names by number (the plugin said where), nor for a service plugins may not write to. NO when it does
+// not apply (the caller fails the command as before)
+- (BOOL)refreshRefusedChannel:(uint8_t)refused overAirFor:(HeadsetCommand *)command {
+    if (_airRefreshUsed || command.channel != 0) return NO;
+    id<HeadsetCommandTransport> session = _link.session;
+    if (![session respondsToSelector:@selector(queryRFCOMMChannelsOverAirForServiceUUID:device:address:completion:)]) return NO;
+    NSData *uuid = [SDPLookupBytes serviceUUIDFromText:command.serviceUUID];
+    if (!uuid) return NO;
+    if (uuid.length == 2) {
+        const uint8_t *bytes = uuid.bytes;
+        if (IsForbiddenService16((uint16_t)(bytes[0] << 8 | bytes[1]))) return NO;
+    }
+    _airRefreshUsed = YES;
+    NSString *service = ServiceKey(command);
+    [_link forgetChannel:refused];
+    BBLog(@"%@: RFCOMM channel %u refused (result %d) where bluetoothd lists %@; asking the headphones over SDP where it is now",
+        [self label:command], refused, kChannelBusy, command.target);
+    NSUInteger generation = _openGeneration, index = _index;
+    __weak typeof(self) weakSelf = self;
+    HeadsetCommandLink *link = _link;
+    // One channel per session and device at a time: whatever this link was closing has to be gone before PSM 1 opens
+    [link closeWithTimeout:kRFCOMMGracefulCloseTimeout completion:^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || [strongSelf stopped] || strongSelf->_openGeneration != generation || strongSelf->_index != index) return;
+        [session queryRFCOMMChannelsOverAirForServiceUUID:command.serviceUUID.length ? command.serviceUUID : nil device:link.device
+                                                  address:link.address completion:^(NSArray<NSNumber *> *channels, NSString *detail) {
+            typeof(self) innerSelf = weakSelf;
+            if (!innerSelf || [innerSelf stopped] || innerSelf->_openGeneration != generation || innerSelf->_index != index) return;
+            uint8_t fresh = 0;
+            for (NSNumber *channel in channels) {
+                unsigned value = channel.unsignedIntValue;
+                if (value >= 1 && value <= 30 && value != refused) {
+                    fresh = (uint8_t)value;
+                    break;
+                }
+            }
+            if (!fresh) {
+                NSString *why = !channels ? [NSString stringWithFormat:@"result %d, refused; SDP over the air failed: %@", kChannelBusy, detail]
+                              : channels.count ? [NSString stringWithFormat:@"result %d, refused; SDP over the air still names channel %u (%@)", kChannelBusy, refused, detail]
+                              : [NSString stringWithFormat:@"result %d, refused; SDP over the air lists no RFCOMM channel for %@ (%@)", kChannelBusy, command.target, detail];
+                [innerSelf channel:refused refused:kChannelBusy why:why];
+                return;
+            }
+            BBLog(@"%@: SDP over the air: %@ is on RFCOMM channel %u now, not %u (%@); trying it", [innerSelf label:command], command.target,
+                fresh, refused, detail);
+            [HeadsetDiagnosticsLog.sharedLog recordNote:[NSString stringWithFormat:@"%@ moved from RFCOMM channel %u to %u (SDP over the air)",
+                                                         command.target, refused, fresh] address:link.address];
+            [innerSelf->_refused removeObjectForKey:@(refused)];
+            [link setChannel:fresh forService:service];
+            [innerSelf openChannel:fresh];
+        }];
+    }];
+    return YES;
 }
 
 - (void)listen {
@@ -3246,32 +3425,117 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
 
 @end
 
-@implementation HeadsetCommandSender {
-    ClassicSession *_session;
-    HeadsetCommandRunner *_runner;
-    void (^_abortHandler)(double closeTimeout);
-    dispatch_block_t _released;   // Called once the session is gone: the next batch for these headphones may start
-}
+const double HeadsetCommandSenderIdleSeconds = 2.5;
+const double HeadsetCommandSenderCloseTimeout = 0.2;
 
 // How long to wait for bluetoothd to take the session before giving up
 static const double kSenderReadyTimeout = 3;
 
-// Senders at work: nothing else holds them
-static NSMutableSet<HeadsetCommandSender *> *ActiveSenders(void) {
-    static NSMutableSet *senders;
+static double gSenderLinkIdleSeconds = 0;
+// Tests: where a sender's session comes from (nil, or a factory giving nil: a ClassicSession of its own), and a fixed time
+// limit per batch (0: from its commands)
+static id<HeadsetCommandTransport> _Nullable (^gSenderTransportFactory)(NSString *address);
+static double gSenderBudgetOverride = 0;
+
+typedef void (^HeadsetSenderCompletion)(NSDictionary<NSString *, HeadsetCommandReport *> *reports);
+
+// One batch given to a sender: what sendCommands:toAddress:state:reportCompletion: was called with
+@interface HeadsetCommandSenderBatch : NSObject
+@property (nonatomic, copy) NSArray<HeadsetCommand *> *commands;
+@property (nonatomic, strong, nullable) HeadsetState *state;
+@property (nonatomic, copy, nullable) HeadsetSenderCompletion completion;
+@end
+
+@implementation HeadsetCommandSenderBatch
+@end
+
+// The headphones' address as senders are kept by: colons, lower case
+static NSString *SenderKey(NSString *address) {
+    return [address stringByReplacingOccurrencesOfString:@"-" withString:@":"].lowercaseString;
+}
+
+// The senders at work, by SenderKey: one per pair of headphones (two at once would ask for the same RFCOMM channel, and the
+// second would be refused). Nothing else holds them
+static NSMutableDictionary<NSString *, HeadsetCommandSender *> *Senders(void) {
+    static NSMutableDictionary *senders;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ senders = [NSMutableSet set]; });
+    dispatch_once(&once, ^{ senders = [NSMutableDictionary dictionary]; });
     return senders;
 }
 
-// Batches waiting per pair of headphones, by address; an address is in it while a sender is at work on it. Two senders at
-// once would ask for the same RFCOMM channel, and the second would be refused (moments that fall together: waking and
-// being found on macOS, a button clicked while a trigger runs)
-static NSMutableDictionary<NSString *, NSMutableArray<dispatch_block_t> *> *WaitingBatches(void) {
-    static NSMutableDictionary *waiting;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ waiting = [NSMutableDictionary dictionary]; });
-    return waiting;
+static NSDictionary<NSString *, HeadsetCommandReport *> *SenderNotRunReports(NSArray<HeadsetCommand *> *commands, HeadsetFailureKind kind,
+                                                                             NSString *detail) {
+    NSMutableDictionary<NSString *, HeadsetCommandReport *> *reports = [NSMutableDictionary dictionary];
+    for (HeadsetCommand *command in commands) {
+        if (command.identifier.length) {
+            reports[command.identifier] = [HeadsetCommandReport reportWithOutcome:HeadsetCommandOutcomeNotRun failure:kind detail:detail
+                                                                             sent:nil reply:nil attempts:0];
+        }
+    }
+    return reports;
+}
+
+@implementation HeadsetCommandSender {
+    NSString *_address;
+    id<HeadsetCommandTransport> _transport;
+    ClassicSession *_session;   // Its own session; nil when the tests gave the transport
+    NSUUID *_device;
+    HeadsetCommandLink *_link;
+    NSMutableArray<HeadsetCommandSenderBatch *> *_queue;
+    HeadsetCommandSenderBatch *_current;
+    HeadsetCommandRunner *_runner;
+    NSUInteger _batchGeneration;   // Timers of a batch that has ended do nothing
+    NSUInteger _idleGeneration;    // The idle timer does nothing once anything happened after it was set
+    BOOL _ready;                   // bluetoothd took the session
+    BOOL _checking;                // Asking whether the headphones are connected
+    BOOL _closing;
+    BOOL _fenced;                  // Closed for a change of the link: batches that come now are not run
+    BOOL _ended;
+    NSMutableArray<dispatch_block_t> *_closeWaiters;
+}
+
++ (double)linkIdleSeconds {
+    return gSenderLinkIdleSeconds;
+}
+
++ (void)setLinkIdleSeconds:(double)seconds {
+    gSenderLinkIdleSeconds = MAX(0, seconds);
+}
+
++ (void)setTransportFactoryForTesting:(id<HeadsetCommandTransport> _Nullable (^)(NSString *address))factory {
+    gSenderTransportFactory = [factory copy];
+}
+
++ (void)setBatchBudgetForTesting:(double)seconds {
+    gSenderBudgetOverride = seconds;
+}
+
++ (BOOL)hasOpenChannelToAddress:(NSString *)address {
+    HeadsetCommandSender *sender = Senders()[SenderKey(address)];
+    return sender && sender->_link.hasOpenChannel;
+}
+
++ (void)closeConnectionsToAddress:(NSString *)address completion:(dispatch_block_t)completion {
+    HeadsetCommandSender *sender = Senders()[SenderKey(address)];
+    if (!sender) {
+        if (completion) completion();
+        return;
+    }
+    [sender closeFailingQueued:YES fence:YES detail:@"the headphones' link is about to change"
+                  closeTimeout:HeadsetCommandSenderCloseTimeout completion:completion];
+}
+
++ (void)closeAllConnectionsWithCompletion:(dispatch_block_t)completion {
+    NSArray<HeadsetCommandSender *> *senders = Senders().allValues;
+    __block NSUInteger pending = senders.count + 1;
+    dispatch_block_t part = ^{
+        if (--pending == 0 && completion) completion();
+    };
+    for (HeadsetCommandSender *sender in senders) {
+        [sender closeFailingQueued:YES fence:YES detail:@"closing every command channel" closeTimeout:HeadsetCommandSenderCloseTimeout
+                        completion:part];
+    }
+    part();
 }
 
 + (void)sendCommands:(NSArray<HeadsetCommand *> *)commands toAddress:(NSString *)address state:(HeadsetState *)state
@@ -3283,157 +3547,253 @@ static NSMutableDictionary<NSString *, NSMutableArray<dispatch_block_t> *> *Wait
 
 + (void)sendCommands:(NSArray<HeadsetCommand *> *)commands toAddress:(NSString *)address state:(HeadsetState *)state
     reportCompletion:(void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion {
-    NSString *key = [address stringByReplacingOccurrencesOfString:@"-" withString:@":"].lowercaseString;
-    NSArray<HeadsetCommand *> *batch = [[NSArray alloc] initWithArray:commands copyItems:YES];
-    dispatch_block_t start = ^{
-        HeadsetCommandSender *sender = [HeadsetCommandSender new];
-        sender->_released = ^{
-            NSMutableArray<dispatch_block_t> *waiting = WaitingBatches()[key];
-            if (!waiting.count) {
-                WaitingBatches()[key] = nil;
-                return;
-            }
-            dispatch_block_t next = waiting[0];
-            [waiting removeObjectAtIndex:0];
-            next();
-        };
-        [ActiveSenders() addObject:sender];
-        [sender sendCommands:batch toAddress:key state:state completion:completion];
-    };
-    NSMutableArray<dispatch_block_t> *waiting = WaitingBatches()[key];
-    if (waiting) {
-        [waiting addObject:start];
+    HeadsetCommandSenderBatch *batch = [HeadsetCommandSenderBatch new];
+    batch.commands = [[NSArray alloc] initWithArray:commands copyItems:YES];
+    batch.state = state;
+    batch.completion = completion;
+    [self enqueue:batch address:SenderKey(address)];
+}
+
++ (void)enqueue:(HeadsetCommandSenderBatch *)batch address:(NSString *)key {
+    HeadsetCommandSender *sender = Senders()[key];
+    if (sender) {
+        [sender enqueue:batch];
         return;
     }
-    WaitingBatches()[key] = [NSMutableArray array];
-    start();
+    sender = [[HeadsetCommandSender alloc] initWithAddress:key];
+    Senders()[key] = sender;
+    [sender->_queue addObject:batch];
+    [sender begin];
 }
 
-- (void)runOnSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address
-            commands:(NSArray<HeadsetCommand *> *)commands state:(nullable HeadsetState *)state
-          invalidate:(nullable dispatch_block_t)invalidate
-          completion:(nullable void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion {
-    [self runOnSession:session device:device address:address commands:commands state:state budget:0 invalidate:invalidate completion:completion];
-}
-
-- (void)runOnSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address
-            commands:(NSArray<HeadsetCommand *> *)commands state:(nullable HeadsetState *)state
-              budget:(double)budgetOverride
-          invalidate:(nullable dispatch_block_t)invalidate
-          completion:(nullable void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion {
-    __block BOOL done = NO;
-    // Why what did not conclude was not run
-    __block HeadsetFailureKind notRun = HeadsetFailureNotConnected;
-    HeadsetCommandRunner *runner = [[HeadsetCommandRunner alloc] initWithSession:session device:device address:address commands:commands];
-    if (state) runner.stateProvider = ^{ return state; };
-    _runner = runner;
-    __weak typeof(self) weakSelf = self;
-    void (^finish)(double) = ^(double closeTimeout) {
-        if (done) return;
-        done = YES;
-        NSMutableDictionary<NSString *, HeadsetCommandReport *> *reports = [NSMutableDictionary dictionary];
-        for (HeadsetCommand *command in commands) {
-            if (command.identifier.length) {
-                reports[command.identifier] = [HeadsetCommandReport reportWithOutcome:HeadsetCommandOutcomeNotRun failure:notRun detail:nil sent:nil reply:nil attempts:0];
-            }
-        }
-        [reports addEntriesFromDictionary:runner.reports ?: @{}];
-        typeof(self) strongSelf = weakSelf;
-        if (strongSelf) {
-            strongSelf->_abortHandler = nil;
-        }
-        // Keep _runner strongly held by HeadsetCommandSender until graceful RFCOMM close confirms or times out,
-        // so runner and its owned _link cannot deallocate mid-close and drop completion/invalidate
-        [runner cancelWithTimeout:closeTimeout completion:^{
-            typeof(self) innerSelf = weakSelf;
-            if (innerSelf && innerSelf->_runner == runner) innerSelf->_runner = nil;
-            if (completion) completion(reports);
-            if (invalidate) invalidate();
-        }];
-    };
-    _abortHandler = ^(double closeTimeout) { finish(closeTimeout); };
-    // Opening the channel, and whatever the commands ask for, each after its delay
-    double budget = budgetOverride;
-    if (budget <= 0) {
-        budget = 10;
-        for (HeadsetCommand *command in commands) budget += command.longestSeconds + command.delay;
+- (instancetype)initWithAddress:(NSString *)address {
+    if ((self = [super init])) {
+        _address = [address copy];
+        _queue = [NSMutableArray array];
+        _closeWaiters = [NSMutableArray array];
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(budget * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (done) return;
-        BBLog(@"Headset commands not finished after %.0f s, giving up on the rest", budget);
-        notRun = HeadsetFailureBudgetExceeded;
-        finish(kRFCOMMGracefulCloseTimeout);
-    });
-    [runner runWithCompletion:^(NSUInteger sent) { finish(kRFCOMMGracefulCloseTimeout); }];
+    return self;
 }
 
-- (void)sendCommands:(NSArray<HeadsetCommand *> *)commands toAddress:(NSString *)address state:(HeadsetState *)state
-          completion:(void (^)(NSDictionary<NSString *, HeadsetCommandReport *> *))completion {
-    _session = [[ClassicSession alloc] initWithLabel:@"command session"];
-    __block BOOL done = NO;
-    dispatch_block_t scheduleInvalidate = ^{
-        // Disconnect only after the close message of the channel has arrived (as A2DPSource finishTeardown does)
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            self->_abortHandler = nil;
-            self->_session.connectionLostHandler = nil;
-            [self->_session invalidate];
-            dispatch_block_t released = self->_released;
-            self->_released = nil;
-            [ActiveSenders() removeObject:self];
-            if (released) released();
-        });
-    };
-    void (^failEarly)(void) = ^{
-        if (done) return;
-        done = YES;
-        NSMutableDictionary<NSString *, HeadsetCommandReport *> *reports = [NSMutableDictionary dictionary];
-        for (HeadsetCommand *command in commands) {
-            if (command.identifier.length) {
-                reports[command.identifier] = [HeadsetCommandReport reportWithOutcome:HeadsetCommandOutcomeNotRun failure:HeadsetFailureNotConnected detail:nil sent:nil reply:nil attempts:0];
-            }
-        }
-        if (completion) completion(reports);
-        scheduleInvalidate();
-    };
+- (void)begin {
+    id<HeadsetCommandTransport> transport = gSenderTransportFactory ? gSenderTransportFactory(_address) : nil;
     __weak typeof(self) weakSelf = self;
-    _session.connectionLostHandler = ^(NSString *reason) {
-        BBLog(@"Headset commands: lost connection to bluetoothd (%@)", reason);
+    if (!transport) {
+        ClassicSession *session = [[ClassicSession alloc] initWithLabel:@"command session"];
+        session.connectionLostHandler = ^(NSString *reason) {
+            BBLog(@"Headset commands: lost connection to bluetoothd (%@)", reason);
+            [weakSelf closeFailingQueued:YES fence:NO detail:@"lost connection to bluetoothd" closeTimeout:0 completion:nil];
+        };
+        _session = session;
+        transport = session;
+    }
+    _transport = transport;
+    [transport whenReady:^{
         typeof(self) strongSelf = weakSelf;
-        if (strongSelf && strongSelf->_abortHandler) {
-            strongSelf->_abortHandler(0);
-        } else {
-            failEarly();
-        }
-    };
-    __block BOOL started = NO;
-    [_session whenReady:^{
-        if (done) return;
-        started = YES;
-        // One lookup, answered on the main queue: nothing here waits for bluetoothd
-        [self->_session lookupRecordForAddress:address completion:^(ClassicDeviceRecord *record) {
-            if (done) return;
-            NSUUID *device = record.device;
-            if (!device) {
-                BBLog(@"Headset commands not sent: bluetoothd cannot find the headphones");
-                failEarly();
-                return;
-            }
-            // 2 while a link is up (see ClassicSession linkStateForAddress:); without one the channel request would fail anyway
-            if (record.linkState != 2) {
-                BBLog(@"Headset commands not sent: the headphones are not connected to this Mac");
-                failEarly();
-                return;
-            }
-            done = YES;
-            BBLog(@"Running %lu headset command(s); the headphones' RFCOMM services: %@", (unsigned long)commands.count, record.rfcommServicesDescription);
-            [self runOnSession:self->_session device:device address:address commands:commands state:state invalidate:scheduleInvalidate completion:completion];
-        }];
+        if (!strongSelf || strongSelf->_ended || strongSelf->_ready) return;
+        strongSelf->_ready = YES;
+        [strongSelf pump];
     }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSenderReadyTimeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (started || done) return;
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_ready || strongSelf->_ended) return;
         BBLog(@"Headset commands not sent: bluetoothd did not take the session within %.0f s", kSenderReadyTimeout);
-        failEarly();
+        [strongSelf closeFailingQueued:YES fence:NO detail:@"bluetoothd did not take the session" closeTimeout:0 completion:nil];
     });
+}
+
+- (void)enqueue:(HeadsetCommandSenderBatch *)batch {
+    if (_fenced) {
+        // Being closed before the headphones' link changes (taken over, dropped): nothing may open a channel now
+        BBLog(@"Headset commands not sent: the headphones' command channel is being closed before their link changes");
+        [self completeBatch:batch reports:SenderNotRunReports(batch.commands, HeadsetFailureNotConnected, @"the headphones' link is changing") async:YES];
+        return;
+    }
+    // While an idle close is under way the batch waits, and runs on a new sender once it is through (end)
+    [_queue addObject:batch];
+    [self pump];
+}
+
+- (void)completeBatch:(HeadsetCommandSenderBatch *)batch reports:(NSDictionary<NSString *, HeadsetCommandReport *> *)reports async:(BOOL)async {
+    HeadsetSenderCompletion completion = batch.completion;
+    if (!completion) return;
+    if (async) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(reports); });
+    } else {
+        completion(reports);
+    }
+}
+
+// The next batch, when the sender can run one: on the open channel at once; otherwise once the headphones are known to be
+// connected (one lookup, answered on the main queue: nothing here waits for bluetoothd)
+- (void)pump {
+    if (_ended || _closing || !_ready || _current || _checking) return;
+    if (!_queue.count) {
+        [self scheduleIdleClose];
+        return;
+    }
+    _idleGeneration++;
+    if (_link.hasOpenChannel) {
+        [self runNext];
+        return;
+    }
+    _checking = YES;
+    __weak typeof(self) weakSelf = self;
+    void (^checked)(NSUUID *, BOOL, NSString *) = ^(NSUUID *device, BOOL connected, NSString *services) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_ended) return;
+        strongSelf->_checking = NO;
+        if (strongSelf->_closing) return;
+        if (!device || !connected) {
+            NSString *why = device ? @"the headphones are not connected to this Mac" : @"bluetoothd cannot find the headphones";
+            BBLog(@"Headset commands not sent: %@", why);
+            [strongSelf closeFailingQueued:YES fence:NO detail:why closeTimeout:HeadsetCommandSenderCloseTimeout completion:nil];
+            return;
+        }
+        if (!strongSelf->_link || ![strongSelf->_device isEqual:device]) {
+            strongSelf->_device = device;
+            strongSelf->_link = [[HeadsetCommandLink alloc] initWithSession:strongSelf->_transport device:device address:strongSelf->_address];
+        }
+        BBLog(@"Headset commands: the headphones' RFCOMM services: %@", services);
+        [strongSelf runNext];
+    };
+    if ([_transport respondsToSelector:@selector(checkLinkForAddress:completion:)]) {
+        [_transport checkLinkForAddress:_address completion:checked];
+    } else {
+        NSUUID *device = _device ?: [NSUUID UUID];
+        dispatch_async(dispatch_get_main_queue(), ^{ checked(device, YES, @"(not asked)"); });
+    }
+}
+
+- (void)runNext {
+    if (_ended || _closing || _current || !_queue.count) return;
+    HeadsetCommandSenderBatch *batch = _queue.firstObject;
+    [_queue removeObjectAtIndex:0];
+    _current = batch;
+    // On the sender's link: whatever channel the batch opened stays open for the next one
+    HeadsetCommandRunner *runner = [[HeadsetCommandRunner alloc] initWithLink:_link commands:batch.commands];
+    HeadsetState *state = batch.state;
+    if (state) runner.stateProvider = ^{ return state; };
+    _runner = runner;
+    NSUInteger generation = ++_batchGeneration;
+    // Opening the channel, and whatever the commands ask for, each after its delay
+    double budget = gSenderBudgetOverride;
+    if (budget <= 0) {
+        budget = 10;
+        for (HeadsetCommand *command in batch.commands) budget += command.longestSeconds + command.delay;
+    }
+    BBLog(@"Running %lu headset command(s)%@", (unsigned long)batch.commands.count,
+        _link.channel ? [NSString stringWithFormat:@" on RFCOMM channel %u, still open", _link.channel] : @"");
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(budget * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_batchGeneration != generation) return;
+        BBLog(@"Headset commands not finished after %.0f s, giving up on the rest", budget);
+        [strongSelf finishBatch:generation notRun:HeadsetFailureBudgetExceeded detail:nil];
+    });
+    [runner runWithCompletion:^(NSUInteger sent) { [weakSelf finishBatch:generation notRun:HeadsetFailureNotConnected detail:nil]; }];
+}
+
+// The batch is through (or given up): reports for every command, those it did not get to as not run for kind
+- (void)finishBatch:(NSUInteger)generation notRun:(HeadsetFailureKind)kind detail:(NSString *)detail {
+    if (generation != _batchGeneration || !_current) return;
+    _batchGeneration++;
+    HeadsetCommandSenderBatch *batch = _current;
+    HeadsetCommandRunner *runner = _runner;
+    _current = nil;
+    _runner = nil;
+    NSMutableDictionary<NSString *, HeadsetCommandReport *> *reports = [SenderNotRunReports(batch.commands, kind, detail) mutableCopy];
+    [reports addEntriesFromDictionary:runner.reports ?: @{}];
+    // Stops what is under way (timers, an expect); the link and its channel stay
+    [runner cancel];
+    if (_closing || _ended) {
+        // Given up by a close: reported once the close is under way, never from inside it
+        [self completeBatch:batch reports:reports async:YES];
+        return;
+    }
+    if (!_queue.count && gSenderLinkIdleSeconds <= 0) {
+        // Nothing kept between batches: the channel is closed and confirmed before the batch is reported (a one-shot tool
+        // exits right after)
+        HeadsetSenderCompletion completion = batch.completion;
+        [self closeFailingQueued:NO fence:NO detail:nil closeTimeout:HeadsetCommandSenderCloseTimeout completion:^{
+            if (completion) completion(reports);
+        }];
+        return;
+    }
+    [self completeBatch:batch reports:reports async:NO];
+    [self pump];
+}
+
+- (void)scheduleIdleClose {
+    NSUInteger generation = ++_idleGeneration;
+    double idle = gSenderLinkIdleSeconds;
+    if (idle <= 0) {
+        [self closeFailingQueued:NO fence:NO detail:nil closeTimeout:HeadsetCommandSenderCloseTimeout completion:nil];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(idle * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_idleGeneration != generation || strongSelf->_current || strongSelf->_queue.count ||
+            strongSelf->_closing || strongSelf->_ended) {
+            return;
+        }
+        [strongSelf closeFailingQueued:NO fence:NO detail:[NSString stringWithFormat:@"nothing more to send for %.1f s", idle]
+                          closeTimeout:HeadsetCommandSenderCloseTimeout completion:nil];
+    });
+}
+
+// Closes the channel gracefully and ends the sender; completion once it has ended. failQueued: the batches waiting and the
+// one under way are given up (reported not run). fence: so are those that come until it has ended
+- (void)closeFailingQueued:(BOOL)failQueued fence:(BOOL)fence detail:(nullable NSString *)detail closeTimeout:(double)closeTimeout
+                completion:(nullable dispatch_block_t)completion {
+    if (_ended) {
+        if (completion) completion();
+        return;
+    }
+    if (completion) [_closeWaiters addObject:[completion copy]];
+    BOOL alreadyClosing = _closing;
+    _closing = YES;
+    _idleGeneration++;
+    if (fence) _fenced = YES;
+    if (failQueued || fence) {
+        NSArray<HeadsetCommandSenderBatch *> *queued = [_queue copy];
+        [_queue removeAllObjects];
+        for (HeadsetCommandSenderBatch *batch in queued) {
+            [self completeBatch:batch reports:SenderNotRunReports(batch.commands, HeadsetFailureNotConnected, detail) async:YES];
+        }
+        if (_current) [self finishBatch:_batchGeneration notRun:HeadsetFailureNotConnected detail:detail];
+    }
+    if (alreadyClosing) return;
+    HeadsetCommandLink *link = _link;
+    if (!link) {
+        [self end];
+        return;
+    }
+    if (link.hasOpenChannel) BBLog(@"Closing the headset command RFCOMM channel%@", detail.length ? [NSString stringWithFormat:@" (%@)", detail] : @"");
+    // Synchronous when nothing is open: no delay for whoever waits on it
+    [link closeWithTimeout:closeTimeout completion:^{ [self end]; }];
+}
+
+- (void)end {
+    if (_ended) return;
+    _ended = YES;
+    _closing = NO;
+    _idleGeneration++;
+    _batchGeneration++;
+    if (Senders()[_address] == self) [Senders() removeObjectForKey:_address];
+    _link = nil;
+    NSArray<dispatch_block_t> *waiters = [_closeWaiters copy];
+    [_closeWaiters removeAllObjects];
+    NSArray<HeadsetCommandSenderBatch *> *later = [_queue copy];
+    [_queue removeAllObjects];
+    for (dispatch_block_t waiter in waiters) waiter();
+    // Disconnected from bluetoothd only once the channel's close was confirmed (or given up on)
+    _session.connectionLostHandler = nil;
+    [_session invalidate];
+    _session = nil;
+    // Batches that came while an idle close was under way: on a sender of their own
+    for (HeadsetCommandSenderBatch *batch in later) [HeadsetCommandSender enqueue:batch address:_address];
 }
 
 @end
