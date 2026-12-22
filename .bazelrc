@@ -5,5 +5,12 @@ build --compilation_mode=opt
 # Source commit stamped into the app (tools/workspace-status.sh, App/BUILD.bazel build_info_plist)
 build --workspace_status_command=tools/workspace-status.sh
 
+# Release builds (--config=release; tools/install-app.sh and the release script): strip local symbols from the linked
+# binaries (rules_apple strips before signing, so the driver/helper requirements compiled into the app still match) and
+# optimise Swift for size (rules_swift's swift.opt_uses_osize: -Osize in place of -O; Bazel 9 has no --swiftcopt).
+# Plain builds keep full symbols for debugging; the release script adds --apple_generate_dsym to keep them in dSYMs
+build:release --objc_enable_binary_stripping
+build:release --features=swift.opt_uses_osize
+
 # Local private configuration (not in the repository): e.g. build --define=private_codecs=1 to link the codec plugins in private/
 try-import %workspace%/user.bazelrc

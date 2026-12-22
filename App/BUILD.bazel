@@ -31,7 +31,10 @@ genrule(
     outs = ["DriverRequirement.swift"],
     cmd = """
         dir=$$(mktemp -d)
-        /usr/bin/unzip -q $(location //Driver:BlueBloom) -d $$dir
+        # With --apple_generate_dsym the driver target also outputs its dSYM: take the bundle archive
+        zip=$$(printf '%s\\n' $(locations //Driver:BlueBloom) | /usr/bin/grep '\\.zip$$')
+        test -n "$$zip" || { echo "No .zip among the outputs of //Driver:BlueBloom" >&2; exit 1; }
+        /usr/bin/unzip -q "$$zip" -d $$dir
         requirement=$$(/usr/bin/codesign -d -r- $$dir/BlueBloom.driver 2>&1 | /usr/bin/sed -n 's/^# designated => //p')
         rm -rf $$dir
         test -n "$$requirement" || { echo "Cannot read the designated requirement of the driver signature" >&2; exit 1; }
@@ -45,7 +48,10 @@ genrule(
     srcs = ["//Helper:BlueBloomAWDLHelper"],
     outs = ["AwdlHelperRequirement.swift"],
     cmd = """
-        requirement=$$(/usr/bin/codesign -d -r- $(location //Helper:BlueBloomAWDLHelper) 2>&1 | /usr/bin/sed -n 's/^# designated => //p')
+        # With --apple_generate_dsym the helper target also outputs its dSYM: take the binary itself
+        helper=$$(printf '%s\\n' $(locations //Helper:BlueBloomAWDLHelper) | /usr/bin/grep -v '\\.dSYM/')
+        test -n "$$helper" || { echo "No binary among the outputs of //Helper:BlueBloomAWDLHelper" >&2; exit 1; }
+        requirement=$$(/usr/bin/codesign -d -r- "$$helper" 2>&1 | /usr/bin/sed -n 's/^# designated => //p')
         test -n "$$requirement" || { echo "Cannot read the designated requirement of the AWDL helper signature" >&2; exit 1; }
         printf '// Generated file (awdl_helper_requirement in App/BUILD.bazel), do not edit by hand\\nlet awdlHelperDesignatedRequirement = #"%s"#\\n' "$$requirement" > $@
     """,
