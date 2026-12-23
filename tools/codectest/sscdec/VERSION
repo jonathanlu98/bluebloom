@@ -1,0 +1,3 @@
+samsung-ssc-encoder 94f1896f1b80830554b0cc8deec47ab04130e19f 2026-11-09
+https://github.com/WillyBilly06/samsung-ssc-encoder (BSD-3-Clause, see LICENSE and COPYING.opus)
+Only tests/decoder was copied (the SSC decoder the upstream tests use) plus the LICENSE; contents unmodified. Used only by tools/codectest to verify the bitstream.

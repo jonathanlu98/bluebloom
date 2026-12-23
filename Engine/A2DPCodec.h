@@ -1,4 +1,4 @@
-// A2DPCodec: common interface for A2DP codecs. One subclass per codec (built-in SBC, AAC, aptX, aptX HD, LDAC, LHDC V5; codec plugins can
+// A2DPCodec: common interface for A2DP codecs. One subclass per codec (built-in SBC, AAC, aptX, aptX HD, LDAC, LHDC V5, SSC; codec plugins can
 // also be linked in), responsible for: recognizing the codec information element declared by a headphone endpoint, listing the
 // sample rates it supports, building the configuration for SET_CONFIGURATION from the sample rate and user options, and creating
 // the encoder once the media channel is open (MTU known). The encoder turns PCM into complete media packets that can be written
@@ -17,6 +17,7 @@ extern CodecID const CodecIDAptX NS_SWIFT_NAME(aptX);          // @"aptx"
 extern CodecID const CodecIDAptXHD NS_SWIFT_NAME(aptXHD);        // @"aptx-hd"
 extern CodecID const CodecIDLDAC NS_SWIFT_NAME(ldac);          // @"ldac"
 extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
+extern CodecID const CodecIDSSC NS_SWIFT_NAME(ssc);           // @"ssc"
 
 // Bitrate tier: declared by the codec itself; the Settings page, menu and CLI list tiers from it. Adaptive tiers move between minimumKbps and the cap according to the link
 @interface CodecPreset : NSObject
@@ -27,7 +28,11 @@ extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
 @property (nonatomic, readonly) double minimumKbps;    // Floor for adaptive tiers; same as kbps for fixed tiers
 + (instancetype)presetWithID:(NSInteger)identifier kbps:(double)kbps kbps44:(double)kbps44;
 + (instancetype)adaptivePresetWithID:(NSInteger)identifier kbps:(double)kbps kbps44:(double)kbps44 minimumKbps:(double)minimumKbps;
-// Nominal bitrate at a sample rate; rate 0 means the 48k family
+// For codecs whose bitrates depend on the sample rate itself, not only on its family (SSC): nominal bitrate (kbps) by sample rate (Hz).
+// kbps and kbps44 are then the one at the highest rate
++ (instancetype)presetWithID:(NSInteger)identifier kbpsBySampleRate:(NSDictionary<NSNumber *, NSNumber *> *)kbps;
++ (instancetype)adaptivePresetWithID:(NSInteger)identifier kbpsBySampleRate:(NSDictionary<NSNumber *, NSNumber *> *)kbps minimumKbps:(double)minimumKbps;
+// Nominal bitrate at a sample rate; rate 0 means the 48k family (the highest rate for presets with bitrates by sample rate)
 - (double)kbpsAtSampleRate:(double)rate NS_SWIFT_NAME(kbps(atSampleRate:));
 @end
 
@@ -52,6 +57,8 @@ extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
 @property (nonatomic) BOOL aacAdaptive;
 // Maximum sample rate (Hz); 0 means no limit
 @property (nonatomic) double maxSampleRate;
+// The user fixed the sample rate (default NO): codecs with a sample rate of their own (A2DPCodec preferredSampleRateAmong:capability:) follow it too
+@property (nonatomic) BOOL fixedSampleRate;
 // Target Bluetooth device address, filled in by A2DPSource so adaptive bitrate backoff state is scoped per device
 @property (nonatomic, copy, nullable) NSString *deviceAddress;
 + (NSArray<CodecID> *)defaultPriority;
@@ -163,6 +170,10 @@ extern CodecID const CodecIDLHDCV5 NS_SWIFT_NAME(lhdcV5);       // @"lhdc-v5"
 - (BOOL)matchesElement:(NSData *)element;
 // Sample rates declared in the capability element that we can stream (ascending)
 - (NSArray<NSNumber *> *)sampleRatesInCapability:(NSData *)element;
+// The sample rate this codec wants whatever the source's, out of rates (the ones in the capability element the settings allow); 0, the
+// default, follows the source (A2DPBestSampleRate). For codecs whose quality is tied to a sample rate: SSC has more than twice the
+// bitrate at 96 kHz that it has at 44.1 or 48 kHz, which is worth more than sparing the source a resampling
+- (double)preferredSampleRateAmong:(NSArray<NSNumber *> *)rates capability:(NSData *)element NS_SWIFT_NAME(preferredSampleRate(among:capability:));
 // Build a configuration for a sample rate; nil when the headphone capabilities do not allow it
 - (nullable CodecConfiguration *)configurationForCapability:(NSData *)element sampleRate:(double)rate options:(CodecOptions *)options;
 // Called before configuring the headphones: whether the encoder itself can be opened (e.g. a codec library that needs initialization); default YES

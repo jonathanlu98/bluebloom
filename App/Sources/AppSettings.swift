@@ -199,6 +199,7 @@ final class AppSettings {
         options.sbcAdaptive = sbcAdaptive
         options.aacAdaptive = aacAdaptive
         options.maxSampleRate = maxSampleRate
+        options.fixedSampleRate = sampleRateMode != .followSource && sampleRateMode != .highest
         return options
     }
 

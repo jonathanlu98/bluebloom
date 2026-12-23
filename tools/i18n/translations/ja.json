@@ -277,7 +277,6 @@
   "In a call through macOS": "macOS 経由で通話中",
   "Use the headphones for calls": "通話にヘッドフォンを使う",
   "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "アプリがマイクを使用している間、Blue Bloom はヘッドフォンを macOS に渡し、通話でヘッドフォンのマイクを使えるようにします。通話終了の 5 秒後に再び引き継ぎます。",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC、LHDC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。",
   "Experimental": "試験的",
   "Experimental: matches Android's reference encoder and plays on the headphones tried so far, but firmware differs between models. If it doesn't work, turn it off under Priority.": "試験的：Android のリファレンスエンコーダと同じ出力で、これまで試したヘッドフォンでは再生できていますが、ファームウェアの挙動は機種によって異なります。うまく動かない場合は「優先順位」でオフにしてください。",
   "%@ B": "%@ B",
@@ -716,5 +715,9 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "応答から値をデコードできませんでした。",
   "Value read from the reply does not match any option.": "応答から読み取った値がどの選択肢にも一致しません。",
-  "Value read from the reply is not in the value map.": "応答から読み取った値が値マップに含まれていません。"
+  "Value read from the reply is not in the value map.": "応答から読み取った値が値マップに含まれていません。",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC, SSC or aptX). Otherwise macOS keeps them.": "自動：ヘッドフォンが macOS より高品質なコーデック（LDAC、LHDC、SSC または aptX）に対応していれば Blue Bloom が引き継ぎ、そうでなければ macOS が接続します。",
+  "%@ has its best quality at this rate; macOS resamples the source to it.": "%@ はこのレートで最も高音質になるため、macOS が音源をこのレートにリサンプリングします。",
+  "%@ has its best quality at %@, so macOS resamples to it.": "%@ は %@ で最も高音質になるため、macOS がこのレートにリサンプリングします。",
+  "Experimental: tested with Galaxy Buds4 Pro only. The rates are for 96 kHz. If it doesn't work with your headphones, turn it off under Priority.": "試験的：Galaxy Buds4 Pro でのみテスト済みです。ビットレートは 96 kHz での値です。お使いのヘッドフォンで動作しない場合は、「優先順位」でオフにしてください。"
 }

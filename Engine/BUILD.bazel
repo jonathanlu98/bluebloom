@@ -23,6 +23,7 @@ objc_library(
         "//third_party/liblhdcv5:lhdcv5",
         "//third_party/sbc",
         "//third_party/libfreeaptx:freeaptx",
+        "//third_party/ssc",
     ],
 )
 

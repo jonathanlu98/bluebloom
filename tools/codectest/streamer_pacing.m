@@ -1,6 +1,6 @@
 // Live capture streaming test: MediaStreamer fed by a SystemAudioSource that receives Core Audio sized bursts (2400/4096/4800
 // frames, i.e. 50-85 ms IO buffers, and 512 frames), writing into one end of a socketpair whose other end is read by a
-// simulated Bluetooth link with a configurable throughput. Real encoders (LDAC with libldac ABR, SBC with BitrateAdapter).
+// simulated Bluetooth link with a configurable throughput. Real encoders (LDAC with libldac ABR, SBC and SSC with BitrateAdapter).
 // Checks: send pacing (gaps between packets at the link, blocked writes), queue depth staying 0 on a healthy link, adaptive
 // bitrate climbing to the top tier without false drops, stepping down on real congestion and back up afterwards, a backlog
 // going out at about 1.15x real time (never in a burst) once a stalled link comes back, LDAC settling at a tier that fits a
@@ -1563,8 +1563,8 @@ static int TestShortPacketMTU(void) {
         EXPECT(x == expected, @"SBC XQ %.1f kHz: 1021 → %u (expected %u)", r / 1000, x, expected);
         uint16_t aptx = capped(CodecIDAptX, r, hq, kOutMTU), hd = capped(CodecIDAptXHD, r, hq, kOutMTU);
         EXPECT(aptx == 363 && hd == kOutMTU, @"aptX %.1f kHz: 1021 → %u; aptX HD: 1021 → %u", r / 1000, aptx, hd);
-        uint16_t ldac = capped(CodecIDLDAC, r, hq, kOutMTU), aac = capped(CodecIDAAC, r, hq, kOutMTU);
-        EXPECT(ldac == kOutMTU && aac == kOutMTU, @"LDAC and AAC %.1f kHz stay uncapped: 1021 → %u, %u", r / 1000, ldac, aac);
+        uint16_t ldac = capped(CodecIDLDAC, r, hq, kOutMTU), aac = capped(CodecIDAAC, r, hq, kOutMTU), ssc = capped(CodecIDSSC, r, hq, kOutMTU);
+        EXPECT(ldac == kOutMTU && aac == kOutMTU && ssc == kOutMTU, @"LDAC, AAC and SSC %.1f kHz stay uncapped: 1021 → %u, %u, %u", r / 1000, ldac, aac, ssc);
     }
 
     // Packets from encoders opened at 363 B (silence: the frame size does not depend on the signal)
@@ -3703,6 +3703,14 @@ int main(void) {
             [s note:@"media thread wakeups %.0f/s, of which empty %.0f/s", s.wakeupsPerSecond, s.emptyWakeupsPerSecond];
         };
         [group1 addObject:grid];
+        // SSC in its 96 kHz mode: one 9 ms frame in every packet, fetched every 20 ms
+        Scenario *ssc = [Scenario capture:@"ssc-96k-1920-event" codec:CodecIDSSC rate:96000 chunk:1920 seconds:6.5 link:healthy];
+        ssc.eventDriven = YES;
+        ssc.verify = ^(Scenario *s) {
+            CheckHealthy(s, 584);
+            CheckEventDriven(s, 50);
+        };
+        [group1 addObject:ssc];
         Scenario *silentFetch = [Scenario capture:@"ldac-48k-960-silent-fetch" codec:CodecIDLDAC rate:48000 chunk:960 seconds:6.5 link:healthy];
         silentFetch.eventDriven = YES;
         silentFetch.silentFetch = YES;
@@ -3718,6 +3726,7 @@ int main(void) {
             { CodecIDLDAC, 2, 396 },  // from 990 (or 660): 3 packets is the HQ/SQ safety step, 6 the critical one, every 20 ms
             { CodecIDSBC, 2, 255 },   // BitrateAdapter: two tiers at 6 packets, then one more after 0.5 s
             { CodecIDAAC, 2, 192 },
+            { CodecIDSSC, 2, 128 },
             { CodecIDLHDCV5, 2, 320 },  // BitrateAdapter over 900/850…525/500/400/320/256 from 500: two tiers at 6 packets, then one more
         };
         for (size_t i = 0; i < sizeof blockedCases / sizeof blockedCases[0]; i++) {
@@ -3743,6 +3752,10 @@ int main(void) {
         Scenario *sbc = [Scenario capture:@"sbc-48k-2400-congested" codec:CodecIDSBC rate:48000 chunk:2400 seconds:34 link:sbcCongested];
         sbc.verify = ^(Scenario *s) { CheckCongestion(s, congestAt, releaseAt, s.startKbps - 1, s.startKbps); };
         sbc.stallLimitMs = 25;
+        // SSC goes from one frame a packet at 584 kbps to two at 291 and back
+        Scenario *sscCongested = [Scenario capture:@"ssc-96k-4800-congested" codec:CodecIDSSC rate:96000 chunk:4800 seconds:34 link:congested];
+        sscCongested.verify = ^(Scenario *s) { CheckCongestion(s, congestAt, releaseAt, 291, 584); };
+        sscCongested.stallLimitMs = 25;
         Scenario *file = [Scenario capture:@"ldac-48k-file" codec:CodecIDLDAC rate:48000 chunk:0 seconds:3 link:healthy];
         file.verify = ^(Scenario *s) {
             CheckCommon(s);
@@ -3767,7 +3780,7 @@ int main(void) {
         Scenario *throttled = [Scenario capture:@"ldac-48k-2400-airdrop" codec:CodecIDLDAC rate:48000 chunk:2400 seconds:13 link:airdrop];
         throttled.verify = ^(Scenario *s) { CheckThrottled(s, throttleAt, throttleUntil); };
         throttled.stallLimitMs = 25;
-        NSArray<Scenario *> *group2 = @[ldac, sbc, file, catchUp, throttled];
+        NSArray<Scenario *> *group2 = @[ldac, sbc, sscCongested, file, catchUp, throttled];
 
         // Bluetooth LE HID coexistence (GitHub issue #18), with slow recovery on as with a Bluetooth LE pointer connected. A
         // mouse polled every 7.5 ms, each connection event taking 1.25 ms of the radio, leaves 6.25 ms gaps: one LDAC packet

@@ -277,7 +277,6 @@
   "In a call through macOS": "En appel via macOS",
   "Use the headphones for calls": "Utiliser le casque pour les appels",
   "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "Tant qu’une app utilise un micro, Blue Bloom confie le casque à macOS pour que l’appel utilise son micro, puis le reprend 5 s après l’appel.",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC ou aptX). Sinon, macOS le garde.",
   "Experimental": "Expérimental",
   "Experimental: matches Android's reference encoder and plays on the headphones tried so far, but firmware differs between models. If it doesn't work, turn it off under Priority.": "Expérimental : identique à l’encodeur de référence d’Android et fonctionne sur les casques essayés jusqu’ici, mais le firmware diffère d’un modèle à l’autre. S’il ne fonctionne pas, désactivez-le dans Priorité.",
   "%@ B": "%@ o",
@@ -716,5 +715,9 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "Impossible de décoder la valeur à partir de la réponse.",
   "Value read from the reply does not match any option.": "La valeur lue dans la réponse ne correspond à aucune option.",
-  "Value read from the reply is not in the value map.": "La valeur lue dans la réponse ne figure pas dans la table de correspondance."
+  "Value read from the reply is not in the value map.": "La valeur lue dans la réponse ne figure pas dans la table de correspondance.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC, SSC or aptX). Otherwise macOS keeps them.": "Automatique : Blue Bloom prend le relais quand le casque prend en charge un meilleur codec que macOS (LDAC, LHDC, SSC ou aptX). Sinon, macOS le garde.",
+  "%@ has its best quality at this rate; macOS resamples the source to it.": "%@ offre sa meilleure qualité à cette valeur ; macOS y rééchantillonne la source.",
+  "%@ has its best quality at %@, so macOS resamples to it.": "%@ offre sa meilleure qualité à %@, macOS rééchantillonne donc à cette valeur.",
+  "Experimental: tested with Galaxy Buds4 Pro only. The rates are for 96 kHz. If it doesn't work with your headphones, turn it off under Priority.": "Expérimental : testé uniquement avec les Galaxy Buds4 Pro. Les débits sont ceux à 96 kHz. S’il ne fonctionne pas avec votre casque, désactivez-le dans Priorité."
 }

@@ -449,6 +449,8 @@ struct NowPlayingCard: View {
             let rate = Format.kHz(note.rate)
             if model.settings.maxSampleRate > 0, note.source > model.settings.maxSampleRate {
                 lines.append(String(localized: "Limited by Maximum sample rate, so macOS resamples to \(rate)."))
+            } else if model.codecPrefersStreamRate {
+                lines.append(String(localized: "\(codec) has its best quality at \(rate), so macOS resamples to it."))
             } else {
                 lines.append(String(localized: "\(codec) doesn't support \(source), so macOS resamples to \(rate)."))
             }

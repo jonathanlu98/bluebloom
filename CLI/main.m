@@ -131,7 +131,8 @@ static void PrintUsage(void) {
            "  bluebloom codectest [--mtu bytes]             Without headphones: encode a 5 s test tone with each codec at each sample rate; report packet size, bitrate, encode time\n"
            "Codec options:\n"
            "  --codec codec-ID                                Prefer this codec (falls back by default priority if the headphones do not support it or it is unavailable)\n"
-           "  --preset codec=abr|kbps                         Bitrate tier for a codec: abr for adaptive, or pick by 48k bitrate (kbps),\n"
+           "  --preset codec=abr|kbps                         Bitrate tier for a codec: abr for adaptive, or pick by 48k bitrate (kbps;\n"
+           "                                                  ssc: by 96k bitrate),\n"
            "                                                  e.g. ldac=660; repeatable (default: each codec's default tier)\n"
            "  --aac-bitrate bits-per-second  --aac-cbr        AAC bitrate (default capped at 320k); use constant bitrate\n"
            "  --sbc-xq                                        SBC with dual-channel high bitpool\n"
@@ -195,6 +196,7 @@ static CodecOptions *OptionsFromArguments(NSArray<NSString *> *arguments) {
     options.sbcXQ = [arguments containsObject:@"--sbc-xq"];
     options.sbcAdaptive = options.aacAdaptive = ![arguments containsObject:@"--fixed-rate"];
     options.maxSampleRate = [OptionValue(arguments, @"--max-rate") doubleValue];
+    options.fixedSampleRate = [OptionValue(arguments, @"--rate") doubleValue] > 0;
     return options;
 }
 
@@ -397,14 +399,14 @@ static int CheckRemoteCodecCache(void) {
     int failures = 0;
     NSMutableArray<NSData *> *elements = [NSMutableArray array];
     for (A2DPCodec *codec in [A2DPCodec allCodecs]) [elements addObject:codec.fullCapabilityElement];
-    static const uint8_t unknown[] = { 0x00, 0xFF, 0x75, 0x00, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00 };  // vendor 0x0075, codec 0x0103 (Samsung Scalable, not supported)
+    static const uint8_t unknown[] = { 0x00, 0xFF, 0x75, 0x00, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00 };  // vendor 0x0075, codec 0x0102 (Samsung HD, not supported)
     [elements addObject:[NSData dataWithBytes:unknown length:sizeof(unknown)]];
     for (NSData *element in elements) {
         RemoteCodec *stale = [[RemoteCodec alloc] initWithCodec:nil name:@"Stale record" sampleRates:@[] element:element];
         NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:@[stale] requiringSecureCoding:YES error:nil];
         RemoteCodec *loaded = [NSKeyedUnarchiver unarchivedArrayOfObjectsOfClass:RemoteCodec.class fromData:archive error:nil].firstObject;
         A2DPCodec *expected = [A2DPCodec codecForElement:element];
-        NSString *expectedName = expected ? expected.displayName : @"75/103";
+        NSString *expectedName = expected ? expected.displayName : @"75/102";
         BOOL ok = loaded && (loaded.codec == expected.identifier || [loaded.codec isEqualToString:expected.identifier]) &&
                   [loaded.name isEqualToString:expectedName] && (expected == nil) == (loaded.sampleRates.count == 0);
         if (!ok) {
@@ -424,7 +426,7 @@ static int CheckRemoteCodecMatching(void) {
     int failures = 0, checked = 0;
     NSMutableArray<NSData *> *elements = [NSMutableArray array];
     for (A2DPCodec *codec in [A2DPCodec allCodecs]) [elements addObject:codec.fullCapabilityElement];
-    static const uint8_t unknown[] = { 0x00, 0xFF, 0x75, 0x00, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00 };
+    static const uint8_t unknown[] = { 0x00, 0xFF, 0x75, 0x00, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00 };
     [elements addObject:[NSData dataWithBytes:unknown length:sizeof(unknown)]];
     [elements addObject:[NSData dataWithBytes:unknown length:1]];
     for (NSData *element in elements) {

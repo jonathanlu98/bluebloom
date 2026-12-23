@@ -71,6 +71,8 @@ genrule(
         "//third_party/libfreeaptx:VERSION",
         "//third_party/liblhdcv5:LICENSE.kissfft",
         "//third_party/liblhdcv5:VERSION",
+        "//third_party/ssc:LICENSE",
+        "//third_party/ssc:VERSION",
     ],
     outs = ["ThirdPartyNotices.txt"],
     cmd = " ".join([
@@ -79,6 +81,7 @@ genrule(
         "$(location //third_party/sbc:NOTICE) $(location //third_party/sbc:VERSION)",
         "$(location //third_party/libfreeaptx:COPYING) $(location //third_party/libfreeaptx:VERSION)",
         "$(location //third_party/liblhdcv5:LICENSE.kissfft) $(location //third_party/liblhdcv5:VERSION)",
+        "$(location //third_party/ssc:LICENSE) $(location //third_party/ssc:VERSION)",
     ]),
     tools = ["//tools/licenses:make-notices.sh"],
 )

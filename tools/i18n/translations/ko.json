@@ -277,7 +277,6 @@
   "In a call through macOS": "macOS를 통해 통화 중",
   "Use the headphones for calls": "통화에 헤드폰 사용",
   "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "앱이 마이크를 사용하는 동안 Blue Bloom이 헤드폰을 macOS에 넘겨 통화에서 헤드폰 마이크를 쓸 수 있게 하고, 통화가 끝나고 5초 후에 다시 가져옵니다.",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "자동: 헤드폰이 macOS보다 좋은 코덱(LDAC, LHDC 또는 aptX)을 지원하면 Blue Bloom이 연결을 맡고, 그렇지 않으면 macOS가 계속 연결합니다.",
   "Experimental": "실험적",
   "Experimental: matches Android's reference encoder and plays on the headphones tried so far, but firmware differs between models. If it doesn't work, turn it off under Priority.": "실험적: Android 참조 인코더와 같은 출력을 내며 지금까지 시험한 헤드폰에서는 재생되지만, 펌웨어는 모델마다 다릅니다. 제대로 작동하지 않으면 ‘우선순위’에서 끄십시오.",
   "%@ B": "%@ B",
@@ -716,5 +715,9 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "응답에서 값을 디코딩할 수 없습니다.",
   "Value read from the reply does not match any option.": "응답에서 읽은 값이 어떤 옵션과도 일치하지 않습니다.",
-  "Value read from the reply is not in the value map.": "응답에서 읽은 값이 값 매핑 테이블에 없습니다."
+  "Value read from the reply is not in the value map.": "응답에서 읽은 값이 값 매핑 테이블에 없습니다.",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC, SSC or aptX). Otherwise macOS keeps them.": "자동: 헤드폰이 macOS보다 좋은 코덱(LDAC, LHDC, SSC 또는 aptX)을 지원하면 Blue Bloom이 연결을 맡고, 그렇지 않으면 macOS가 계속 연결합니다.",
+  "%@ has its best quality at this rate; macOS resamples the source to it.": "%@은(는) 이 샘플률에서 음질이 가장 좋아 macOS가 음원을 이 샘플률로 리샘플링합니다.",
+  "%@ has its best quality at %@, so macOS resamples to it.": "%@은(는) %@에서 음질이 가장 좋아 macOS가 이 샘플률로 리샘플링합니다.",
+  "Experimental: tested with Galaxy Buds4 Pro only. The rates are for 96 kHz. If it doesn't work with your headphones, turn it off under Priority.": "실험적: Galaxy Buds4 Pro에서만 테스트했습니다. 비트레이트는 96kHz 기준입니다. 사용 중인 헤드폰에서 작동하지 않으면 ‘우선순위’에서 끄세요."
 }

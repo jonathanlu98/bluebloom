@@ -277,7 +277,6 @@
   "In a call through macOS": "正在通过 macOS 通话",
   "Use the headphones for calls": "通话时使用耳机",
   "While an app uses a microphone, Blue Bloom hands the headphones to macOS so the call gets their microphone, and takes them back 5 s after the call.": "当有 App 使用麦克风时，Blue Bloom 会把耳机交给 macOS，让通话使用耳机的麦克风，并在通话结束 5 秒后重新接管。",
-  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC or aptX). Otherwise macOS keeps them.": "自动：耳机支持比 macOS 更好的编码（LDAC、LHDC 或 aptX）时由 Blue Bloom 接管，否则仍由 macOS 连接。",
   "Experimental": "实验性",
   "Experimental: matches Android's reference encoder and plays on the headphones tried so far, but firmware differs between models. If it doesn't work, turn it off under Priority.": "实验性：输出与 Android 的参考编码器一致，在已试过的耳机上可以播放，但不同型号的固件表现不一。如果无法正常使用，请在“优先级”中关闭。",
   "%@ B": "%@ B",
@@ -716,5 +715,9 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "无法从回包中解码出数值。",
   "Value read from the reply does not match any option.": "从回包读取的值不匹配任何选项。",
-  "Value read from the reply is not in the value map.": "从回包读取的值不在数值映射表中。"
+  "Value read from the reply is not in the value map.": "从回包读取的值不在数值映射表中。",
+  "Automatic: Blue Bloom takes over when the headphones support a better codec than macOS (LDAC, LHDC, SSC or aptX). Otherwise macOS keeps them.": "自动：耳机支持比 macOS 更好的编码（LDAC、LHDC、SSC 或 aptX）时由 Blue Bloom 接管，否则仍由 macOS 连接。",
+  "%@ has its best quality at this rate; macOS resamples the source to it.": "%@ 在这个采样率下音质最好，由 macOS 将音源重采样到这个采样率。",
+  "%@ has its best quality at %@, so macOS resamples to it.": "%@ 在 %@ 下音质最好，由 macOS 重采样到这个采样率。",
+  "Experimental: tested with Galaxy Buds4 Pro only. The rates are for 96 kHz. If it doesn't work with your headphones, turn it off under Priority.": "实验性：仅在 Galaxy Buds4 Pro 上测试过。码率为 96 kHz 时的数值。如果你的耳机无法使用，请在“优先级”中关闭。"
 }
