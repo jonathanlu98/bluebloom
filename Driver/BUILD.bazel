@@ -16,6 +16,7 @@ cc_library(
     linkopts = [
         "-framework", "CoreAudio",
         "-framework", "CoreFoundation",
+        "-framework", "Security",
     ],
     # The factory function BlueBloom_Create is referenced only from Info.plist, so it must be kept
     alwayslink = True,

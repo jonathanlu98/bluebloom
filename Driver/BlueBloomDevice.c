@@ -6,13 +6,28 @@
 // Interface definitions are in CoreAudio/AudioServerPlugIn.h; the structure follows Apple's NullAudio sample.
 
 #include <CoreAudio/AudioServerPlugIn.h>
+#include <Security/Security.h>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <libproc.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "VirtualDeviceProtocol.h"
+
+#ifndef kBBClientRequirementPath
+#define kBBClientRequirementPath "/Library/Audio/Plug-Ins/HAL/.app.bluebloom.client-requirement"
+#endif
+#define kBBMaxRequirementBytes 4096
+
+void *BlueBloom_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID);
 
 #ifndef DEVICE_NAME
 #define DEVICE_NAME "Blue Bloom"
@@ -112,9 +127,173 @@ static void NotifyChanged(AudioObjectID object, AudioObjectPropertySelector sele
 static pthread_mutex_t gClientMutex = PTHREAD_MUTEX_INITIALIZER;
 static pid_t gClientPIDs[kMaxClients];
 static UInt64 gClientBeats[kMaxClients];
+static Boolean gClientHasStart[kMaxClients];
+static uint64_t gClientStartSec[kMaxClients];
+static uint64_t gClientStartUsec[kMaxClients];
 static _Atomic Boolean gPublished = false;
 static UInt64 gClientTimeoutTicks = 0;
 static dispatch_source_t gClientTimer = NULL;
+
+static pthread_mutex_t gAuthMutex = PTHREAD_MUTEX_INITIALIZER;
+static Boolean gTeamChecked = false;
+static SecRequirementRef gTeamReq = NULL;
+static SecRequirementRef gPinnedReq = NULL;
+static ino_t gPinnedIno = 0;
+static struct timespec gPinnedMtime = { 0, 0 };
+
+static Boolean IsAlphanumericTeamID(const char *s, size_t len) {
+    if (len < 1 || len > 32) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+    }
+    return true;
+}
+
+// Inspect this plug-in bundle's own signature (never SecCodeCopySelf, which returns coreaudiod).
+// If signed with a real Apple certificate (Team ID present), authorize Blue Bloom app/CLI signed by the same Team ID.
+static SecRequirementRef CopySelfTeamRequirementLocked(void) {
+    if (!gTeamChecked) {
+        gTeamChecked = true;
+        CFURLRef selfURL = NULL;
+        CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR(kPlugInBundleID));
+        if (bundle) selfURL = CFBundleCopyBundleURL(bundle);
+        if (!selfURL) {
+            Dl_info dlInfo;
+            if (dladdr((const void *)&BlueBloom_Create, &dlInfo) && dlInfo.dli_fname) {
+                selfURL = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)dlInfo.dli_fname, (CFIndex)strlen(dlInfo.dli_fname), false);
+            }
+        }
+        SecStaticCodeRef selfCode = NULL;
+        CFDictionaryRef info = NULL;
+        if (selfURL && SecStaticCodeCreateWithPath(selfURL, kSecCSDefaultFlags, &selfCode) == errSecSuccess && selfCode) {
+            if (SecCodeCopySigningInformation(selfCode, kSecCSSigningInformation, &info) == errSecSuccess && info) {
+                CFStringRef teamID = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
+                char teamBuf[64];
+                if (teamID && CFGetTypeID(teamID) == CFStringGetTypeID() &&
+                    CFStringGetCString(teamID, teamBuf, (CFIndex)sizeof(teamBuf), kCFStringEncodingASCII) &&
+                    IsAlphanumericTeamID(teamBuf, strlen(teamBuf))) {
+                    char reqBuf[256];
+                    int n = snprintf(reqBuf, sizeof(reqBuf),
+                                     "anchor apple generic and (identifier \"app.bluebloom\" or identifier \"app.bluebloom.cli\") and certificate leaf[subject.OU] = \"%s\"",
+                                     teamBuf);
+                    if (n > 0 && (size_t)n < sizeof(reqBuf)) {
+                        CFStringRef reqStr = CFStringCreateWithCString(NULL, reqBuf, kCFStringEncodingUTF8);
+                        if (reqStr) {
+                            SecRequirementCreateWithString(reqStr, kSecCSDefaultFlags, &gTeamReq);
+                            CFRelease(reqStr);
+                        }
+                    }
+                }
+            }
+        }
+        if (info) CFRelease(info);
+        if (selfCode) CFRelease(selfCode);
+        if (selfURL) CFRelease(selfURL);
+    }
+    return gTeamReq ? (SecRequirementRef)CFRetain(gTeamReq) : NULL;
+}
+
+// For ad-hoc builds (no Team ID), load the root-owned designated requirement file written by the installer.
+static SecRequirementRef CopyPinnedFileRequirementLocked(void) {
+    int fd = open(kBBClientRequirementPath, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        if (gPinnedReq) { CFRelease(gPinnedReq); gPinnedReq = NULL; }
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+        (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 || st.st_size <= 0 || st.st_size > kBBMaxRequirementBytes) {
+        close(fd);
+        if (gPinnedReq) { CFRelease(gPinnedReq); gPinnedReq = NULL; }
+        return NULL;
+    }
+    if (gPinnedReq && st.st_ino == gPinnedIno &&
+        st.st_mtimespec.tv_sec == gPinnedMtime.tv_sec && st.st_mtimespec.tv_nsec == gPinnedMtime.tv_nsec) {
+        close(fd);
+        return (SecRequirementRef)CFRetain(gPinnedReq);
+    }
+    char buf[kBBMaxRequirementBytes + 1];
+    size_t want = (size_t)st.st_size;
+    size_t got = 0;
+    while (got < want) {
+        ssize_t n = read(fd, buf + got, want - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != want) {
+        if (gPinnedReq) { CFRelease(gPinnedReq); gPinnedReq = NULL; }
+        return NULL;
+    }
+    buf[got] = '\0';
+    char *start = buf;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') start++;
+    char *end = start + strlen(start);
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n')) end--;
+    *end = '\0';
+    if (start == end) {
+        if (gPinnedReq) { CFRelease(gPinnedReq); gPinnedReq = NULL; }
+        return NULL;
+    }
+    CFStringRef reqStr = CFStringCreateWithCString(NULL, start, kCFStringEncodingUTF8);
+    SecRequirementRef compiled = NULL;
+    if (reqStr) {
+        if (SecRequirementCreateWithString(reqStr, kSecCSDefaultFlags, &compiled) != errSecSuccess) compiled = NULL;
+        CFRelease(reqStr);
+    }
+    if (gPinnedReq) CFRelease(gPinnedReq);
+    gPinnedReq = compiled;
+    gPinnedIno = st.st_ino;
+    gPinnedMtime = st.st_mtimespec;
+    return gPinnedReq ? (SecRequirementRef)CFRetain(gPinnedReq) : NULL;
+}
+
+static Boolean IsAuthorizedClient(pid_t pid) {
+    if (pid <= 0) return false;
+    pthread_mutex_lock(&gAuthMutex);
+    SecRequirementRef req = CopySelfTeamRequirementLocked();
+    if (!req) req = CopyPinnedFileRequirementLocked();
+    pthread_mutex_unlock(&gAuthMutex);
+    if (!req) return false;
+
+    SInt32 pid32 = (SInt32)pid;
+    CFNumberRef pidNum = CFNumberCreate(NULL, kCFNumberSInt32Type, &pid32);
+    if (!pidNum) {
+        CFRelease(req);
+        return false;
+    }
+    const void *keys[] = { kSecGuestAttributePid };
+    const void *vals[] = { pidNum };
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFRelease(pidNum);
+    if (!attrs) {
+        CFRelease(req);
+        return false;
+    }
+    SecCodeRef guest = NULL;
+    OSStatus status = SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &guest);
+    CFRelease(attrs);
+    Boolean authorized = false;
+    if (status == errSecSuccess && guest) {
+        authorized = (SecCodeCheckValidity(guest, kSecCSDefaultFlags, req) == errSecSuccess);
+        CFRelease(guest);
+    }
+    CFRelease(req);
+    return authorized;
+}
+
+static Boolean ReadProcStartTime(pid_t pid, uint64_t *sec, uint64_t *usec) {
+    struct proc_bsdinfo bsd;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd)) != (int)sizeof(bsd)) return false;
+    *sec = bsd.pbi_start_tvsec;
+    *usec = bsd.pbi_start_tvusec;
+    return true;
+}
 // A client stopped beating without saying goodbye (it crashed or was force-quit), so nobody paused what plays into the device as
 // the app does before it quits; withdrawing the device now would move that sound to the speakers mid-song. The device is kept
 // while sound plays into it and withdrawn kQuietBeforeWithdrawSeconds after it went quiet. Both are guarded by gClientMutex
@@ -150,6 +329,7 @@ static Boolean ShouldPublishLocked(UInt64 now) {
         if (!gClientPIDs[i]) continue;
         if (now - gClientBeats[i] > gClientTimeoutTicks) {
             gClientPIDs[i] = 0;
+            gClientHasStart[i] = false;
             gHoldWhileSound = true;
             gLastSoundTicks = 0;
         } else {
@@ -168,8 +348,10 @@ static Boolean ShouldPublishLocked(UInt64 now) {
 }
 
 static void ClientBeat(pid_t pid, Boolean alive) {
-    if (pid <= 0) pid = -1;  // the host did not say who it is: all such clients share one slot
+    if (pid <= 0) return;
     UInt64 now = mach_absolute_time();
+    uint64_t startSec = 0, startUsec = 0;
+    Boolean hasStart = alive ? ReadProcStartTime(pid, &startSec, &startUsec) : false;
     pthread_mutex_lock(&gClientMutex);
     int slot = -1;
     for (int i = 0; i < kMaxClients && slot < 0; i++) {
@@ -188,9 +370,13 @@ static void ClientBeat(pid_t pid, Boolean alive) {
         }
         gClientPIDs[slot] = pid;
         gClientBeats[slot] = now;
+        gClientHasStart[slot] = hasStart;
+        gClientStartSec[slot] = startSec;
+        gClientStartUsec[slot] = startUsec;
     } else if (slot >= 0) {
         // A goodbye: the client paused what it played and moved the output away first
         gClientPIDs[slot] = 0;
+        gClientHasStart[slot] = false;
     }
     Boolean publish = ShouldPublishLocked(now);
     pthread_mutex_unlock(&gClientMutex);
@@ -202,15 +388,28 @@ static Boolean IsActiveClient(pid_t pid) {
     if (pid <= 0) return false;
     UInt64 now = mach_absolute_time();
     Boolean active = false;
+    Boolean hasStart = false;
+    uint64_t expectedSec = 0, expectedUsec = 0;
     pthread_mutex_lock(&gClientMutex);
     for (int i = 0; i < kMaxClients; i++) {
         if (gClientPIDs[i] == pid && now - gClientBeats[i] <= gClientTimeoutTicks) {
             active = true;
+            hasStart = gClientHasStart[i];
+            expectedSec = gClientStartSec[i];
+            expectedUsec = gClientStartUsec[i];
             break;
         }
     }
     pthread_mutex_unlock(&gClientMutex);
-    return active;
+    if (!active) return false;
+    if (hasStart) {
+        uint64_t currentSec = 0, currentUsec = 0;
+        if (!ReadProcStartTime(pid, &currentSec, &currentUsec) ||
+            currentSec != expectedSec || currentUsec != expectedUsec) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static void CheckClients(void *context) {
@@ -1058,6 +1257,7 @@ static OSStatus AptX_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioO
             if (inAddress->mSelector == kBBPropertyClientAlive) {
                 int alive = 0;
                 if (!CFNumberGetValue(value, kCFNumberIntType, &alive)) return kAudioHardwareIllegalOperationError;
+                if (inClientProcessID <= 0 || !IsAuthorizedClient(inClientProcessID)) return kAudioHardwareIllegalOperationError;
                 ClientBeat(inClientProcessID, alive != 0);
                 return noErr;
             }
@@ -1077,6 +1277,7 @@ static OSStatus AptX_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioO
         }
         case kObjectID_Device:
             if (inAddress->mSelector == kBBPropertyHardwareVolume) {
+                if (!IsActiveClient(inClientProcessID)) return kAudioHardwareIllegalOperationError;
                 CHECK_SIZE(CFPropertyListRef);
                 CFPropertyListRef value = *(const CFPropertyListRef *)inData;
                 int enabled = 0;
