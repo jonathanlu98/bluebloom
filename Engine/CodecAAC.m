@@ -36,6 +36,7 @@ static const size_t kAACInfoOffset = 2;  // Start of the 6-byte codec informatio
 
 - (instancetype)initWithEncoder:(AACEncoder *)encoder configBitrate:(int)configBitrate bitrate:(int)bitrate limit:(int)limit vbr:(BOOL)vbr
                        adaptive:(BOOL)adaptive outMTU:(uint16_t)outMTU guardKey:(NSString *)guardKey {
+    if (outMTU <= kRTPHeaderBytes) return nil;
     if ((self = [super init])) {
         _encoder = encoder;
         _maxPayload = outMTU - kRTPHeaderBytes;
@@ -216,6 +217,10 @@ static const size_t kAACInfoOffset = 2;  // Start of the 6-byte codec informatio
 }
 
 - (id<A2DPEncoder>)encoderForConfiguration:(CodecConfiguration *)configuration outMTU:(uint16_t)outMTU options:(CodecOptions *)options error:(NSString **)error {
+    if (outMTU <= kRTPHeaderBytes) {
+        if (error) *error = [NSString stringWithFormat:@"Media channel MTU %u is too small for AAC RTP header", outMTU];
+        return nil;
+    }
     BOOL vbr = [configuration.parameters[@"vbr"] boolValue];
     int configBitrate = [configuration.parameters[@"bitrate"] intValue];
     int bitrate = configBitrate;
@@ -227,11 +232,16 @@ static const size_t kAACInfoOffset = 2;  // Start of the 6-byte codec informatio
     }
     AACEncoder *encoder = [[AACEncoder alloc] initWithSampleRate:configuration.sampleRate bitrate:bitrate vbr:vbr error:error];
     if (!encoder) return nil;
+    AACPacketizer *packetizer = [[AACPacketizer alloc] initWithEncoder:encoder configBitrate:configBitrate bitrate:bitrate limit:limit vbr:vbr
+                                                              adaptive:[configuration.parameters[@"adaptive"] boolValue] outMTU:outMTU
+                                                              guardKey:A2DPGuardKey(self.identifier, options)];
+    if (!packetizer) {
+        if (error) *error = [NSString stringWithFormat:@"Media channel MTU %u is too small for AAC RTP header", outMTU];
+        return nil;
+    }
     BBLog(@"AAC stream parameters: %@ %d kbps, 1024 samples per packet (%.2f ms)%@", vbr ? @"VBR peak" : @"CBR", encoder.bitrate / 1000,
         1024000.0 / configuration.sampleRate, vbr ? [NSString stringWithFormat:@", per-frame cap %zu bytes", encoder.maxElementBytes] : @"");
-    return [[AACPacketizer alloc] initWithEncoder:encoder configBitrate:configBitrate bitrate:bitrate limit:limit vbr:vbr
-                                         adaptive:[configuration.parameters[@"adaptive"] boolValue] outMTU:outMTU
-                                         guardKey:A2DPGuardKey(self.identifier, options)];
+    return packetizer;
 }
 
 @end

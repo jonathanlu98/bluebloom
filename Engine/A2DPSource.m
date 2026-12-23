@@ -3,6 +3,7 @@
 #include <libproc.h>
 #include <mach/mach_time.h>
 #include <math.h>
+#include <unistd.h>
 #import "BBExperiments.h"
 #import "BBLog.h"
 #import "BitrateAdapter.h"
@@ -19,6 +20,10 @@
 #include "VirtualDeviceProtocol.h"
 
 static const uint8_t kLocalSeid = 1;
+static const size_t kAVDTPMaxFragmentBytes = 8192;
+static const NSUInteger kAVDTPMaxEndpoints = 62;
+static const uint16_t kMinL2CAPMediaMTU = 48;
+static const size_t kMaxLoggedPacketBytes = 256;
 static const double kRequestTimeout = 5;
 // When the media channel is stalled (baseband flow-off / DSP deadlock), our Classic L2CAP queue has non-flushable TX packets
 // ahead of ABORT, so ABORT either gets answered right away or never leaves the controller: fail fast and force a fresh link
@@ -291,6 +296,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
     uint8_t _fragmentSignal;
     uint8_t _fragmentLabel;
     uint8_t _fragmentMessageType;
+    uint8_t _fragmentRemaining;
 
     NSMutableArray<SinkEndpoint *> *_endpoints;
     BOOL _useGetAllCapabilities;
@@ -1375,6 +1381,8 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
     _signalSession = nil;
     _pendingReply = nil;
     _signalBuffer.length = 0;
+    _fragment = nil;
+    _fragmentRemaining = 0;
     NSUInteger maxRetries = _inPlace ? kInPlaceSignalRetries : 1;
     BOOL canRetryOnLink = _inPlace || ![_audioGuard systemHasHeadphonesMusicOutput];
     if (canRetryOnLink && _inPlaceRetries < maxRetries && [_raceSessions[0] linkStateForAddress:_address] == 2) {
@@ -1404,14 +1412,54 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
 }
 
 - (void)devicePairingUserConfirmationRequest:(id)sender numericValue:(BluetoothNumericValue)numericValue {
-    BBLog(@"Pairing: confirmation code %06u, confirming automatically", numericValue);
-    [sender replyUserConfirmation:YES];
+    if (!isatty(STDIN_FILENO)) {
+        BBLog(@"Pairing: refusing automatic confirmation of code %06u (non-interactive session); pair the headphones in macOS System Settings > Bluetooth", numericValue);
+        [sender replyUserConfirmation:NO];
+        return;
+    }
+    fprintf(stderr, "Bluetooth pairing confirmation code %06u — accept? [y/N]: ", numericValue);
+    fflush(stderr);
+    char line[32] = {0};
+    BOOL accepted = NO;
+    if (fgets(line, sizeof(line), stdin)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        size_t len = strcspn(p, " \t\r\n");
+        p[len] = '\0';
+        accepted = (strcasecmp(p, "y") == 0 || strcasecmp(p, "yes") == 0);
+    }
+    BBLog(@"Pairing: confirmation code %06u %@", numericValue, accepted ? @"accepted by user" : @"rejected by user");
+    [sender replyUserConfirmation:accepted];
 }
 
 - (void)devicePairingPINCodeRequest:(id)sender {
-    BBLog(@"Pairing: the headphones ask for a PIN, replying 0000");
-    BluetoothPINCode pin = {{'0', '0', '0', '0'}};
-    [sender replyPINCode:4 PINCode:&pin];
+    if (!isatty(STDIN_FILENO)) {
+        BBLog(@"Pairing: refusing hardcoded PIN in non-interactive session; pair the headphones in macOS System Settings > Bluetooth");
+        [(IOBluetoothDevicePair *)sender stop];
+        return;
+    }
+    fprintf(stderr, "Bluetooth device requested a PIN (1-16 ASCII characters, empty to cancel): ");
+    fflush(stderr);
+    char line[64] = {0};
+    if (!fgets(line, sizeof(line), stdin)) {
+        [(IOBluetoothDevicePair *)sender stop];
+        return;
+    }
+    size_t len = strcspn(line, "\r\n");
+    BOOL valid = len >= 1 && len <= 16;
+    for (size_t i = 0; i < len && valid; i++) {
+        unsigned char c = (unsigned char)line[i];
+        if (c < 0x20 || c > 0x7E) valid = NO;
+    }
+    if (!valid) {
+        BBLog(@"Pairing: cancelled or invalid PIN entered");
+        [(IOBluetoothDevicePair *)sender stop];
+        return;
+    }
+    BluetoothPINCode pin;
+    memset(&pin, 0, sizeof(pin));
+    memcpy(pin.data, line, len);
+    [sender replyPINCode:(ByteCount)len PINCode:&pin];
 }
 
 - (void)devicePairingFinished:(id)sender error:(IOReturn)error {
@@ -1479,11 +1527,12 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
 - (void)signalReceived:(NSData *)data {
     [_signalBuffer appendData:data];
     while (_signalBuffer.length > 0) {
-        const uint8_t *bytes = _signalBuffer.bytes;
-        size_t length = AVDTPMessageLength(bytes, _signalBuffer.length);
+        size_t length = AVDTPMessageLength(_signalBuffer.bytes, _signalBuffer.length);
+        if (length == 0 || length > _signalBuffer.length) break;
         if (length < _signalBuffer.length) BBLog(@"(one read contains several signals, splitting by format)");
-        [self handlePacket:bytes length:length];
+        NSData *packet = [_signalBuffer subdataWithRange:NSMakeRange(0, length)];
         [_signalBuffer replaceBytesInRange:NSMakeRange(0, length) withBytes:NULL length:0];
+        [self handlePacket:packet.bytes length:packet.length];
     }
 }
 
@@ -1492,28 +1541,49 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
     uint8_t label = bytes[0] >> 4;
     uint8_t packetType = (bytes[0] >> 2) & 0x03;
     uint8_t messageType = bytes[0] & 0x03;
+    NSString *loggedHex = BBHex(bytes, MIN(length, kMaxLoggedPacketBytes));
+    NSString *trunc = length > kMaxLoggedPacketBytes ? @" …" : @"";
     switch (packetType) {
         case kPktSingle:
             if (length < 2) return;
-            BBLog(@"← %@ %@  %@", SignalName(bytes[1] & 0x3F), MessageTypeName(messageType), BBHex(bytes, length));
+            BBLog(@"← %@ %@  %@%@", SignalName(bytes[1] & 0x3F), MessageTypeName(messageType), loggedHex, trunc);
             [self handleSignal:bytes[1] & 0x3F label:label messageType:messageType payload:bytes + 2 length:length - 2
                       packet:bytes packetLength:length];
             break;
-        case kPktStart:
+        case kPktStart: {
             if (length < 3) return;
-            BBLog(@"← fragment start (%u fragments)  %@", bytes[1], BBHex(bytes, length));
+            uint8_t nosp = bytes[1];
+            if (nosp < 2 || length - 3 > kAVDTPMaxFragmentBytes) {
+                BBLog(@"← Discarding malformed or oversized AVDTP fragment start (%u fragments, %zu B)", nosp, length);
+                _fragment = nil;
+                _fragmentRemaining = 0;
+                return;
+            }
+            BBLog(@"← fragment start (%u fragments)  %@%@", nosp, loggedHex, trunc);
             _fragment = [NSMutableData dataWithBytes:bytes + 3 length:length - 3];
             _fragmentSignal = bytes[2] & 0x3F;
             _fragmentLabel = label;
             _fragmentMessageType = messageType;
+            _fragmentRemaining = (uint8_t)(nosp - 1);
             break;
+        }
         case kPktContinue:
         case kPktEnd:
-            BBLog(@"← fragment %@  %@", packetType == kPktEnd ? @"end" : @"continue", BBHex(bytes, length));
+            if (!_fragment || label != _fragmentLabel || messageType != _fragmentMessageType || _fragmentRemaining == 0 ||
+                (packetType == kPktContinue && _fragmentRemaining <= 1) ||
+                length - 1 > kAVDTPMaxFragmentBytes - _fragment.length) {
+                BBLog(@"← Discarding malformed or oversized AVDTP fragment (%@, %zu B)", packetType == kPktEnd ? @"end" : @"continue", length);
+                _fragment = nil;
+                _fragmentRemaining = 0;
+                return;
+            }
+            BBLog(@"← fragment %@  %@%@", packetType == kPktEnd ? @"end" : @"continue", loggedHex, trunc);
             [_fragment appendBytes:bytes + 1 length:length - 1];
-            if (packetType == kPktEnd && _fragment) {
+            _fragmentRemaining--;
+            if (packetType == kPktEnd) {
                 NSData *whole = _fragment;
                 _fragment = nil;
+                _fragmentRemaining = 0;
                 [self handleSignal:_fragmentSignal label:_fragmentLabel messageType:_fragmentMessageType payload:whole.bytes length:whole.length
                           packet:bytes packetLength:length];
             }
@@ -1720,9 +1790,17 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
             [self stopWithReason:@"DISCOVER rejected" exitCode:3];
             return;
         }
+        BOOL seen[64] = {0};
+        NSUInteger ignored = 0;
         for (size_t i = 0; i + 1 < length; i += 2) {
+            uint8_t seid = payload[i] >> 2;
+            if (seid == 0 || seid >= 63 || seen[seid] || self->_endpoints.count >= kAVDTPMaxEndpoints) {
+                ignored++;
+                continue;
+            }
+            seen[seid] = YES;
             SinkEndpoint *endpoint = [SinkEndpoint new];
-            endpoint.seid = payload[i] >> 2;
+            endpoint.seid = seid;
             endpoint.inUse = (payload[i] >> 1) & 1;
             endpoint.mediaType = payload[i + 1] >> 4;
             endpoint.sepType = (payload[i + 1] >> 3) & 1;
@@ -1731,6 +1809,7 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
                 endpoint.mediaType == kMediaAudio ? @"audio" : [NSString stringWithFormat:@"media type %u", endpoint.mediaType],
                 endpoint.sepType == kSepSink ? @"Sink" : @"Source", endpoint.inUse ? @", in use" : @"");
         }
+        if (ignored > 0) BBLog(@"  Ignored %lu invalid, duplicate, or excess DISCOVER endpoint(s)", (unsigned long)ignored);
         [self chooseCapabilityCommand];
         [self queryCapabilitiesAtIndex:0];
     }];
@@ -1747,15 +1826,16 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
 }
 
 - (void)queryCapabilitiesAtIndex:(NSUInteger)index {
+    while (index < _endpoints.count) {
+        SinkEndpoint *candidate = _endpoints[index];
+        if (candidate.mediaType == kMediaAudio && candidate.sepType == kSepSink) break;
+        index++;
+    }
     if (index >= _endpoints.count) {
         [self capabilitiesDone];
         return;
     }
     SinkEndpoint *endpoint = _endpoints[index];
-    if (endpoint.mediaType != kMediaAudio || endpoint.sepType != kSepSink) {
-        [self queryCapabilitiesAtIndex:index + 1];
-        return;
-    }
     uint8_t request = (uint8_t)(endpoint.seid << 2);
     uint8_t signal = _useGetAllCapabilities ? kSigGetAllCapabilities : kSigGetCapabilities;
     [self sendCommand:signal payload:&request length:1 reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
@@ -1769,7 +1849,8 @@ BOOL A2DPDeviceIDs(IOBluetoothDevice *device, uint16_t *vendorID, uint16_t *prod
             }
             return;
         }
-        BBLog(@"  SEID %u raw capabilities (%zu B): %@", endpoint.seid, length, BBHex(payload, length));
+        BBLog(@"  SEID %u raw capabilities (%zu B): %@%@", endpoint.seid, length, BBHex(payload, MIN(length, kMaxLoggedPacketBytes)),
+              length > kMaxLoggedPacketBytes ? @" …" : @"");
         [self parseCapabilities:payload length:length endpoint:endpoint];
         [self queryCapabilitiesAtIndex:index + 1];
     }];
@@ -2225,6 +2306,8 @@ static NSMutableDictionary<NSString *, HeadsetCommandReport *> *NotRunReports(NS
     _signalSession = nil;
     _pendingReply = nil;
     _signalBuffer.length = 0;
+    _fragment = nil;
+    _fragmentRemaining = 0;
     [_endpoints removeAllObjects];
     _remoteCodecs = nil;
     _state = SourceStateReconnecting;
@@ -2649,6 +2732,12 @@ static const double kQuietPollInterval = 0.02;
                 if (strongSelf && !strongSelf->_stopping) [strongSelf configure];
             });
         }];
+        return;
+    }
+    if (mtu < kMinL2CAPMediaMTU) {
+        close(fd);
+        [_mediaSession closeChannel:_uuid psm:kAVDTPPSM];
+        [self stopWithReason:[NSString stringWithFormat:@"Media channel MTU %u is below Bluetooth L2CAP minimum (%u)", mtu, kMinL2CAPMediaMTU] exitCode:2];
         return;
     }
     _media = [[L2CAPSocket alloc] initWithFD:fd outMTU:mtu];
@@ -3287,6 +3376,8 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     _stopping = YES;
     _exitCode = exitCode;
     _retryingAfterFakeSignal = NO;
+    _fragment = nil;
+    _fragmentRemaining = 0;
     // A takeover under way ends here: its delayed steps do nothing anymore, and the warmup's silence stops
     _takeoverGeneration++;
     _systemWaitGeneration++;

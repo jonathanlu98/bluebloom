@@ -14,9 +14,12 @@ static NSString *const kIndicatorValues = @"+CIND: 1,0,0,0,5,0,5";
 // feature bit 1 = battery reporting, bit 2 = charging/dock state; the headphones then report battery with AT+IPHONEACCEV. 7 matches macOS bluetoothd's reply without Siri
 static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
 
+static const NSUInteger kMaxATLineBytes = 4096;
+
 @implementation HandsfreeGateway {
     L2CAPSocket *_socket;
     NSMutableData *_buffer;
+    BOOL _closed;
 }
 
 - (instancetype)initWithSocket:(L2CAPSocket *)socket {
@@ -39,15 +42,26 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
 }
 
 - (void)received:(NSData *)data {
-    [_buffer appendData:data];
-    // AT commands end with \r (HFP 1.8 §4.33.1, following V.250)
-    for (;;) {
-        const uint8_t *bytes = _buffer.bytes;
-        NSUInteger end = 0;
-        while (end < _buffer.length && bytes[end] != '\r') end++;
-        if (end == _buffer.length) return;
-        NSString *line = [[NSString alloc] initWithBytes:bytes length:end encoding:NSASCIIStringEncoding];
-        [_buffer replaceBytesInRange:NSMakeRange(0, end + 1) withBytes:NULL length:0];
+    if (_closed || data.length == 0) return;
+    // AT commands end with \r (HFP 1.8 §4.33.1, following V.250). Scan only newly arrived bytes (O(n)) and bound line length.
+    const uint8_t *incoming = data.bytes;
+    NSUInteger pos = 0;
+    while (pos < data.length && !_closed) {
+        const uint8_t *cr = memchr(incoming + pos, '\r', data.length - pos);
+        NSUInteger chunkLen = cr ? (NSUInteger)(cr - (incoming + pos)) : (data.length - pos);
+        if (chunkLen > kMaxATLineBytes || _buffer.length > kMaxATLineBytes - chunkLen) {
+            [self log:[NSString stringWithFormat:@"HFP: incoming AT line exceeded %lu bytes without terminator, closing channel", (unsigned long)kMaxATLineBytes]];
+            _buffer.length = 0;
+            void (^onClosed)(void) = _closedHandler;
+            [self close];
+            if (onClosed) onClosed();
+            return;
+        }
+        if (chunkLen > 0) [_buffer appendBytes:incoming + pos length:chunkLen];
+        if (!cr) return;
+        NSString *line = [[NSString alloc] initWithBytes:_buffer.bytes length:_buffer.length encoding:NSASCIIStringEncoding];
+        _buffer.length = 0;
+        pos += chunkLen + 1;
         line = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (line.length) [self handleCommand:line];
     }
@@ -92,10 +106,13 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
         NSArray<NSString *> *fields = [[command substringFromIndex:15] componentsSeparatedByString:@","];
         for (NSUInteger i = 1; i + 1 < fields.count; i += 2) {
             int key = fields[i].intValue;
-            int value = fields[i + 1].intValue;
-            if (key == 1) [self updateBattery:(value + 1) * 10];
+            NSInteger rawValue = fields[i + 1].integerValue;
+            if (key == 1) {
+                int percent = (rawValue >= 0 && rawValue <= 9) ? (int)((rawValue + 1) * 10) : (rawValue < 0 ? 0 : 100);
+                [self updateBattery:percent];
+            }
             // Key 2 = dock state (same Apple guidelines); logged so it can be matched against how the link behaves
-            else if (key == 2) [self log:[NSString stringWithFormat:@"Headphones dock state %d", value]];
+            else if (key == 2) [self log:[NSString stringWithFormat:@"Headphones dock state %ld", (long)rawValue]];
         }
         [self reply:@[] ok:YES];
     } else if ([upper hasPrefix:@"AT+BIEV="]) {
@@ -127,6 +144,7 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
 }
 
 - (void)close {
+    _closed = YES;
     _socket.closedHandler = nil;
     [_socket close];
 }
