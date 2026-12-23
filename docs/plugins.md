@@ -329,3 +329,5 @@ Examples are in [`docs/plugins`](plugins):
 
 - [`docs/plugins/huawei-freebuds-sound-quality.bbplugin`](plugins/huawei-freebuds-sound-quality.bbplugin) — switches audio priority with `beforeCodecSelection` so the earbuds offer LDAC, using a CRC-16/XMODEM frame template and a menu `choice` control.
 - [`docs/plugins/focal-bathys.bbplugin`](plugins/focal-bathys.bbplugin) — bidirectional GAIA v2 controls (`choice`, `toggle`, 5-band `slider` EQ, and `action`), `query` readbacks on connect, `nack` handling, and `refreshControls` to keep coupled ANC settings in sync.
+- [`docs/plugins/nothing-headphone-1-pro.bbplugin`](plugins/nothing-headphone-1-pro.bbplugin) — noise control, EQ presets, low latency, wear detection and the LDAC setting over the Nothing X protocol, using a CRC-16/MODBUS frame template with `{seq:u8}`, `query` readbacks and a fixed `channel`, as the service's channel is not found by lookup.
+- [`docs/plugins/nothing-headphone-1.bbplugin`](plugins/nothing-headphone-1.bbplugin) — the same for the Headphone (1), with bass enhance (two bytes read as one `u16le` value).
