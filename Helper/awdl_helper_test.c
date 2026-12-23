@@ -4,6 +4,8 @@
 //    The '1' command is not sent because it would touch the real awdl0 / nan0.
 // bazel test //Helper:awdl_helper_test; exit code is 0 when everything passes.
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <net/if.h>
@@ -336,6 +338,22 @@ static bool Exchange(int fd, char cmd, char *reply, size_t cap) {
     return got > 0;
 }
 
+static bool CopySelfRequirement(char *buf, size_t cap) {
+    SecCodeRef selfCode = NULL;
+    SecRequirementRef req = NULL;
+    CFStringRef text = NULL;
+    bool ok = false;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &selfCode) == errSecSuccess && selfCode &&
+        SecCodeCopyDesignatedRequirement(selfCode, kSecCSDefaultFlags, &req) == errSecSuccess && req &&
+        SecRequirementCopyString(req, kSecCSDefaultFlags, &text) == errSecSuccess && text) {
+        ok = CFStringGetCString(text, buf, (CFIndex)cap, kCFStringEncodingUTF8) && buf[0] != '\0';
+    }
+    if (text) CFRelease(text);
+    if (req) CFRelease(req);
+    if (selfCode) CFRelease(selfCode);
+    return ok;
+}
+
 static void TestVersionFlag(const char *helper) {
     int pipeFDs[2];
     CHECK(pipe(pipeFDs) == 0);
@@ -348,8 +366,27 @@ static void TestVersionFlag(const char *helper) {
     close(pipeFDs[0]);
     int status = 0;
     if (pid > 0) waitpid(pid, &status, 0);
-    CHECK(n > 0 && strcmp(out, "2\n") == 0);
+    CHECK(n > 0 && strcmp(out, "3\n") == 0);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static int ConnectWithRetry(const char *sockPath) {
+    int fd = -1;
+    for (int attempt = 0; attempt < 100 && fd < 0; attempt++) {
+        fd = ConnectUnix(sockPath);
+        if (fd < 0) nanosleep(&(struct timespec){.tv_nsec = 50 * 1000 * 1000}, NULL);
+    }
+    return fd;
+}
+
+static void StopHelper(pid_t pid, const char *sockPath) {
+    kill(pid, SIGTERM);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    // The daemon removes its socket on shutdown
+    CHECK(access(sockPath, F_OK) != 0);
+    unlink(sockPath);
 }
 
 static void TestSocketProtocol(const char *helper) {
@@ -363,42 +400,63 @@ static void TestSocketProtocol(const char *helper) {
     char sockPath[64];
     snprintf(sockPath, sizeof(sockPath), "%s/s.sock", dir);
 
-    char *argv[] = {(char *)helper, "--socket", sockPath, NULL};
-    pid_t pid = Spawn(helper, argv, -1);
+    char selfReq[512] = {0};
+    CHECK(CopySelfRequirement(selfReq, sizeof(selfReq)));
+
+    // 1. Authorized peer matching --client-requirement is accepted
+    char *allowArgv[] = {(char *)helper, "--socket", sockPath, "--client-requirement", selfReq, NULL};
+    pid_t pid = Spawn(helper, allowArgv, -1);
     CHECK(pid > 0);
-    if (pid <= 0) {
-        rmdir(dir);
-        return;
-    }
+    if (pid > 0) {
+        int fd = ConnectWithRetry(sockPath);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            char reply[32];
+            CHECK(Exchange(fd, '?', reply, sizeof(reply)) && strcmp(reply, "v3\n") == 0);
+            CHECK(Exchange(fd, '0', reply, sizeof(reply)) && strcmp(reply, "0\n") == 0);
 
-    int fd = -1;
-    for (int attempt = 0; attempt < 100 && fd < 0; attempt++) {
-        fd = ConnectUnix(sockPath);
-        if (fd < 0) nanosleep(&(struct timespec){.tv_nsec = 50 * 1000 * 1000}, NULL);
-    }
-    CHECK(fd >= 0);
-    if (fd >= 0) {
-        char reply[32];
-        CHECK(Exchange(fd, '?', reply, sizeof(reply)) && strcmp(reply, "v2\n") == 0);
-        CHECK(Exchange(fd, '0', reply, sizeof(reply)) && strcmp(reply, "0\n") == 0);
-
-        // A second concurrent client is served independently
-        int fd2 = ConnectUnix(sockPath);
-        CHECK(fd2 >= 0);
-        if (fd2 >= 0) {
-            CHECK(Exchange(fd2, '?', reply, sizeof(reply)) && strcmp(reply, "v2\n") == 0);
-            close(fd2);
+            // A second concurrent authorized client is served independently
+            int fd2 = ConnectUnix(sockPath);
+            CHECK(fd2 >= 0);
+            if (fd2 >= 0) {
+                CHECK(Exchange(fd2, '?', reply, sizeof(reply)) && strcmp(reply, "v3\n") == 0);
+                close(fd2);
+            }
+            close(fd);
         }
-        close(fd);
+        StopHelper(pid, sockPath);
     }
 
-    kill(pid, SIGTERM);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    // The daemon removes its socket on shutdown
-    CHECK(access(sockPath, F_OK) != 0);
-    unlink(sockPath);
+    // 2. Peer failing --client-requirement is rejected immediately on accept
+    char *denyArgv[] = {(char *)helper, "--socket", sockPath, "--client-requirement", "identifier \"com.example.not-bluebloom\"", NULL};
+    pid = Spawn(helper, denyArgv, -1);
+    CHECK(pid > 0);
+    if (pid > 0) {
+        int fd = ConnectWithRetry(sockPath);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            char reply[32];
+            CHECK(!Exchange(fd, '?', reply, sizeof(reply)));
+            close(fd);
+        }
+        StopHelper(pid, sockPath);
+    }
+
+    // 3. Ad-hoc helper with no client requirement fails closed
+    char *failClosedArgv[] = {(char *)helper, "--socket", sockPath, NULL};
+    pid = Spawn(helper, failClosedArgv, -1);
+    CHECK(pid > 0);
+    if (pid > 0) {
+        int fd = ConnectWithRetry(sockPath);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            char reply[32];
+            CHECK(!Exchange(fd, '?', reply, sizeof(reply)));
+            close(fd);
+        }
+        StopHelper(pid, sockPath);
+    }
+
     rmdir(dir);
 }
 

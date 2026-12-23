@@ -9,8 +9,12 @@
 // every ~2 s. Because SIOCSIFFLAGS requires root, this small LaunchDaemon performs only that single
 // operation on these two interfaces, driven by a crash-safe Unix stream socket.
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <mach/message.h>
 #include <net/if.h>
 #include <poll.h>
 #include <signal.h>
@@ -27,10 +31,182 @@
 
 #include "ManagedInterfaces.h"
 
-#define kHelperVersion "2"
+#define kHelperVersion "3"
 #define kSocketPath "/var/run/app.bluebloom.awdl-helper.sock"
+#define kDefaultClientReqPath "/Library/PrivilegedHelperTools/app.bluebloom.awdl-helper.client-req"
+#define kMaxRequirementBytes 4096
 #define kMaxClients 8
 #define kActivePollTimeoutMs 500
+
+typedef struct {
+    const char *requirementFilePath;
+    const char *inlineRequirement;  // non-root testing only
+    bool teamChecked;
+    bool inlineCompiled;
+    SecRequirementRef teamReq;
+    SecRequirementRef inlineReq;
+    SecRequirementRef fileReq;
+    ino_t fileIno;
+    struct timespec fileMtime;
+} AuthConfig;
+
+static void AuthConfigDestroy(AuthConfig *auth) {
+    if (auth->teamReq) { CFRelease(auth->teamReq); auth->teamReq = NULL; }
+    if (auth->inlineReq) { CFRelease(auth->inlineReq); auth->inlineReq = NULL; }
+    if (auth->fileReq) { CFRelease(auth->fileReq); auth->fileReq = NULL; }
+}
+
+static bool IsAlphanumericTeamID(const char *s, size_t len) {
+    if (len < 1 || len > 32) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+    }
+    return true;
+}
+
+static SecRequirementRef GetSelfTeamRequirement(AuthConfig *auth) {
+    if (!auth->teamChecked) {
+        auth->teamChecked = true;
+        SecCodeRef selfCode = NULL;
+        SecStaticCodeRef staticSelf = NULL;
+        CFDictionaryRef info = NULL;
+        if (SecCodeCopySelf(kSecCSDefaultFlags, &selfCode) == errSecSuccess && selfCode &&
+            SecCodeCopyStaticCode(selfCode, kSecCSDefaultFlags, &staticSelf) == errSecSuccess && staticSelf &&
+            SecCodeCopySigningInformation(staticSelf, kSecCSSigningInformation, &info) == errSecSuccess && info) {
+            CFStringRef teamID = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
+            char teamBuf[64];
+            if (teamID && CFGetTypeID(teamID) == CFStringGetTypeID() &&
+                CFStringGetCString(teamID, teamBuf, (CFIndex)sizeof(teamBuf), kCFStringEncodingASCII) &&
+                IsAlphanumericTeamID(teamBuf, strlen(teamBuf))) {
+                char reqBuf[256];
+                int n = snprintf(reqBuf, sizeof(reqBuf),
+                                 "anchor apple generic and (identifier \"app.bluebloom\" or identifier \"app.bluebloom.cli\") and certificate leaf[subject.OU] = \"%s\"",
+                                 teamBuf);
+                if (n > 0 && (size_t)n < sizeof(reqBuf)) {
+                    CFStringRef reqStr = CFStringCreateWithCString(NULL, reqBuf, kCFStringEncodingUTF8);
+                    if (reqStr) {
+                        if (SecRequirementCreateWithString(reqStr, kSecCSDefaultFlags, &auth->teamReq) != errSecSuccess) {
+                            auth->teamReq = NULL;
+                        }
+                        CFRelease(reqStr);
+                    }
+                }
+            }
+        }
+        if (info) CFRelease(info);
+        if (staticSelf) CFRelease(staticSelf);
+        if (selfCode) CFRelease(selfCode);
+    }
+    return auth->teamReq;
+}
+
+static SecRequirementRef GetPinnedFileRequirement(AuthConfig *auth) {
+    if (!auth->requirementFilePath) return NULL;
+    int fd = open(auth->requirementFilePath, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        if (auth->fileReq) { CFRelease(auth->fileReq); auth->fileReq = NULL; }
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+        (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 || st.st_size <= 0 || st.st_size > kMaxRequirementBytes) {
+        close(fd);
+        if (auth->fileReq) { CFRelease(auth->fileReq); auth->fileReq = NULL; }
+        return NULL;
+    }
+    if (auth->fileReq && st.st_ino == auth->fileIno &&
+        st.st_mtimespec.tv_sec == auth->fileMtime.tv_sec && st.st_mtimespec.tv_nsec == auth->fileMtime.tv_nsec) {
+        close(fd);
+        return auth->fileReq;
+    }
+    char buf[kMaxRequirementBytes + 1];
+    size_t want = (size_t)st.st_size;
+    size_t got = 0;
+    while (got < want) {
+        ssize_t n = read(fd, buf + got, want - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != want) {
+        if (auth->fileReq) { CFRelease(auth->fileReq); auth->fileReq = NULL; }
+        return NULL;
+    }
+    buf[got] = '\0';
+    char *start = buf;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') start++;
+    char *end = start + strlen(start);
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n')) end--;
+    *end = '\0';
+    if (start == end) {
+        if (auth->fileReq) { CFRelease(auth->fileReq); auth->fileReq = NULL; }
+        return NULL;
+    }
+    CFStringRef reqStr = CFStringCreateWithCString(NULL, start, kCFStringEncodingUTF8);
+    SecRequirementRef compiled = NULL;
+    if (reqStr) {
+        if (SecRequirementCreateWithString(reqStr, kSecCSDefaultFlags, &compiled) != errSecSuccess) compiled = NULL;
+        CFRelease(reqStr);
+    }
+    if (auth->fileReq) CFRelease(auth->fileReq);
+    auth->fileReq = compiled;
+    auth->fileIno = st.st_ino;
+    auth->fileMtime = st.st_mtimespec;
+    return auth->fileReq;
+}
+
+static SecRequirementRef ResolveClientRequirement(AuthConfig *auth) {
+    if (auth->inlineRequirement) {
+        if (!auth->inlineCompiled) {
+            auth->inlineCompiled = true;
+            CFStringRef reqStr = CFStringCreateWithCString(NULL, auth->inlineRequirement, kCFStringEncodingUTF8);
+            if (reqStr) {
+                if (SecRequirementCreateWithString(reqStr, kSecCSDefaultFlags, &auth->inlineReq) != errSecSuccess) {
+                    auth->inlineReq = NULL;
+                }
+                CFRelease(reqStr);
+            }
+        }
+        return auth->inlineReq;
+    }
+    SecRequirementRef req = GetSelfTeamRequirement(auth);
+    if (req) return req;
+    return GetPinnedFileRequirement(auth);
+}
+
+static bool IsPeerAuthorized(int cfd, AuthConfig *auth) {
+    SecRequirementRef req = ResolveClientRequirement(auth);
+    if (!req) return false;
+
+    audit_token_t token;
+    socklen_t tokenLen = sizeof(token);
+    if (getsockopt(cfd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &tokenLen) != 0 || tokenLen != sizeof(token)) {
+        return false;
+    }
+    CFDataRef tokenData = CFDataCreate(NULL, (const UInt8 *)&token, (CFIndex)sizeof(token));
+    if (!tokenData) return false;
+
+    const void *keys[] = { kSecGuestAttributeAudit };
+    const void *vals[] = { tokenData };
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFRelease(tokenData);
+    if (!attrs) return false;
+
+    SecCodeRef guest = NULL;
+    OSStatus status = SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &guest);
+    CFRelease(attrs);
+    bool authorized = false;
+    if (status == errSecSuccess && guest) {
+        authorized = (SecCodeCheckValidity(guest, kSecCSDefaultFlags, req) == errSecSuccess);
+        CFRelease(guest);
+    }
+    return authorized;
+}
 
 typedef struct {
     int fd;
@@ -91,12 +267,24 @@ static int OpenListenSocket(const char *path) {
     }
     strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
     unlink(path);
+    mode_t oldMask = umask(0177);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        umask(oldMask);
         close(fd);
         return -1;
     }
-    // Non-root GUI/CLI clients connect to send 1-byte '0'/'1'/'?' commands; this daemon only toggles awdl0 / nan0.
-    chmod(path, 0666);
+    umask(oldMask);
+    // Non-root GUI/CLI clients connect to send 1-byte '0'/'1'/'?' commands; accept() verifies peer code signature via LOCAL_PEERTOKEN.
+    if (geteuid() == 0) {
+        struct group *staff = getgrnam("staff");
+        if (staff && chown(path, 0, staff->gr_gid) == 0) {
+            chmod(path, 0660);
+        } else {
+            chmod(path, 0666);
+        }
+    } else {
+        chmod(path, 0600);
+    }
     if (listen(fd, kMaxClients) < 0) {
         unlink(path);
         close(fd);
@@ -147,6 +335,8 @@ static void SendReply(int fd, const char *reply) {
 
 int main(int argc, char **argv) {
     const char *socketPath = kSocketPath;
+    AuthConfig auth;
+    memset(&auth, 0, sizeof(auth));
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0) {
             printf("%s\n", kHelperVersion);
@@ -154,7 +344,18 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
             socketPath = argv[++i];
+        } else if (strcmp(argv[i], "--client-requirement-file") == 0 && i + 1 < argc) {
+            auth.requirementFilePath = argv[++i];
+        } else if (strcmp(argv[i], "--client-requirement") == 0 && i + 1 < argc) {
+            if (geteuid() == 0) {
+                fprintf(stderr, "--client-requirement is not allowed when running as root\n");
+                return 64;
+            }
+            auth.inlineRequirement = argv[++i];
         }
+    }
+    if (geteuid() == 0 && !auth.requirementFilePath) {
+        auth.requirementFilePath = kDefaultClientReqPath;
     }
 
     signal(SIGPIPE, SIG_IGN);
@@ -236,6 +437,10 @@ int main(int argc, char **argv) {
             for (;;) {
                 int cfd = accept(listenFD, NULL, NULL);
                 if (cfd < 0) break;
+                if (!IsPeerAuthorized(cfd, &auth)) {
+                    close(cfd);
+                    continue;
+                }
                 int flags = fcntl(cfd, F_GETFL, 0);
                 if (flags >= 0) fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
                 int slot = -1;
@@ -304,5 +509,6 @@ int main(int argc, char **argv) {
     close(listenFD);
     unlink(socketPath);
     close(ioctlFD);
+    AuthConfigDestroy(&auth);
     return 0;
 }

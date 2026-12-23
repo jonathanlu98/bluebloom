@@ -7,9 +7,10 @@ import Foundation
 
 enum AwdlHelperManager {
     static let label = "app.bluebloom.awdl-helper"
-    static let expectedVersion = "2"
+    static let expectedVersion = "3"
     static let installDirectory = "/Library/PrivilegedHelperTools"
     static let installedPath = installDirectory + "/" + label
+    static let clientRequirementPath = installDirectory + "/" + label + ".client-req"
     static let plistPath = "/Library/LaunchDaemons/" + label + ".plist"
     static let socketPath = "/var/run/" + label + ".sock"
 
@@ -92,7 +93,7 @@ enum AwdlHelperManager {
     // Uses the same hardened copy-and-verify sequence as DriverManager (rejects symlinks, verifies against the build-time designated requirement).
     static func install() -> String? {
         guard FileManager.default.fileExists(atPath: bundledPath) else { return "AWDL helper not found in app bundle" }
-        let args = [bundledPath, installDirectory, installedPath, plistPath, label, awdlHelperDesignatedRequirement]
+        let args = [bundledPath, installDirectory, installedPath, plistPath, label, awdlHelperDesignatedRequirement, Bundle.main.bundlePath, clientRequirementPath]
         if let error = DriverManager.callAppleScriptHandler("installhelper", in: installScript, arguments: args) {
             let message = error[NSAppleScript.errorMessage] as? String ?? "\(error)"
             BBLogMessage("AWDL helper install did not complete: \(message)")
@@ -104,8 +105,9 @@ enum AwdlHelperManager {
 
     // Stops and removes the helper, restoring awdl0 up (requires administrator password)
     static func uninstall() -> String? {
-        guard isInstalledOnDisk || FileManager.default.fileExists(atPath: socketPath) else { return nil }
-        let args = [label, plistPath, installedPath, socketPath]
+        let fm = FileManager.default
+        guard isInstalledOnDisk || fm.fileExists(atPath: socketPath) || fm.fileExists(atPath: clientRequirementPath) else { return nil }
+        let args = [label, plistPath, installedPath, socketPath, clientRequirementPath]
         if let error = DriverManager.callAppleScriptHandler("uninstallhelper", in: uninstallScript, arguments: args) {
             let message = error[NSAppleScript.errorMessage] as? String ?? "\(error)"
             BBLogMessage("AWDL helper removal did not complete: \(message)")
@@ -116,17 +118,20 @@ enum AwdlHelperManager {
     }
 
     private static let installScript = #"""
-        on installhelper(sourcePath, installDirectory, installedPath, plistPath, daemonLabel, requirement)
+        on installhelper(sourcePath, installDirectory, installedPath, plistPath, daemonLabel, requirement, appPath, clientReqPath)
             set cmd to "set -e" & linefeed & ¬
                 "src=" & (quoted form of sourcePath) & linefeed & ¬
                 "dir=" & (quoted form of installDirectory) & linefeed & ¬
                 "dst=" & (quoted form of installedPath) & linefeed & ¬
                 "plist=" & (quoted form of plistPath) & linefeed & ¬
                 "label=" & (quoted form of daemonLabel) & linefeed & ¬
+                "app=" & (quoted form of appPath) & linefeed & ¬
+                "reqPath=" & (quoted form of clientReqPath) & linefeed & ¬
                 "tmp=\"$dir/.bluebloom-awdl-install.$$\"" & linefeed & ¬
                 "cleanup() { /bin/rm -rf \"$tmp\"; }" & linefeed & ¬
                 "trap cleanup EXIT" & linefeed & ¬
                 "[ -f \"$src\" ] && [ ! -L \"$src\" ]" & linefeed & ¬
+                "[ -d \"$app\" ] && [ ! -L \"$app\" ]" & linefeed & ¬
                 "/bin/mkdir -p \"$dir\"" & linefeed & ¬
                 "/bin/rm -rf \"$tmp\"" & linefeed & ¬
                 "/bin/mkdir \"$tmp\"" & linefeed & ¬
@@ -135,7 +140,14 @@ enum AwdlHelperManager {
                 "/usr/bin/codesign --verify --strict -R " & (quoted form of ("=" & requirement)) & " \"$tmp/helper\"" & linefeed & ¬
                 "/usr/sbin/chown root:wheel \"$tmp/helper\"" & linefeed & ¬
                 "/bin/chmod 755 \"$tmp/helper\"" & linefeed & ¬
+                "/usr/bin/codesign --verify --strict \"$app\"" & linefeed & ¬
+                "clientReq=$(/usr/bin/codesign -d -r- \"$app\" 2>&1 | /usr/bin/sed -n 's/^# designated => //p')" & linefeed & ¬
+                "test -n \"$clientReq\"" & linefeed & ¬
+                "printf '%s\\n' \"$clientReq\" > \"$tmp/client-req\"" & linefeed & ¬
+                "/usr/sbin/chown root:wheel \"$tmp/client-req\"" & linefeed & ¬
+                "/bin/chmod 644 \"$tmp/client-req\"" & linefeed & ¬
                 "/bin/launchctl bootout system/\"$label\" 2>/dev/null || true" & linefeed & ¬
+                "/bin/mv -f \"$tmp/client-req\" \"$reqPath\"" & linefeed & ¬
                 "/bin/mv -f \"$tmp/helper\" \"$dst\"" & linefeed & ¬
                 "/bin/cat > \"$plist\" <<'PLIST'" & linefeed & ¬
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" & linefeed & ¬
@@ -143,7 +155,11 @@ enum AwdlHelperManager {
                 "<plist version=\"1.0\">" & linefeed & ¬
                 "<dict>" & linefeed & ¬
                 "  <key>Label</key><string>app.bluebloom.awdl-helper</string>" & linefeed & ¬
-                "  <key>ProgramArguments</key><array><string>/Library/PrivilegedHelperTools/app.bluebloom.awdl-helper</string></array>" & linefeed & ¬
+                "  <key>ProgramArguments</key><array>" & linefeed & ¬
+                "    <string>/Library/PrivilegedHelperTools/app.bluebloom.awdl-helper</string>" & linefeed & ¬
+                "    <string>--client-requirement-file</string>" & linefeed & ¬
+                "    <string>/Library/PrivilegedHelperTools/app.bluebloom.awdl-helper.client-req</string>" & linefeed & ¬
+                "  </array>" & linefeed & ¬
                 "  <key>RunAtLoad</key><true/>" & linefeed & ¬
                 "  <key>KeepAlive</key><true/>" & linefeed & ¬
                 "  <key>ProcessType</key><string>Background</string>" & linefeed & ¬
@@ -158,10 +174,10 @@ enum AwdlHelperManager {
         """#
 
     private static let uninstallScript = #"""
-        on uninstallhelper(daemonLabel, plistPath, installedPath, socketPath)
+        on uninstallhelper(daemonLabel, plistPath, installedPath, socketPath, clientReqPath)
             set cmd to "{ /bin/launchctl bootout system/" & (quoted form of daemonLabel) & " 2>/dev/null || true; } && " & ¬
                 "{ /sbin/ifconfig awdl0 up 2>/dev/null || true; } && " & ¬
-                "/bin/rm -f " & (quoted form of plistPath) & " " & (quoted form of installedPath) & " " & (quoted form of socketPath)
+                "/bin/rm -f " & (quoted form of plistPath) & " " & (quoted form of installedPath) & " " & (quoted form of socketPath) & " " & (quoted form of clientReqPath)
             do shell script cmd with administrator privileges
         end uninstallhelper
         """#

@@ -11,11 +11,13 @@
 #import <objc/runtime.h>
 #include <sys/socket.h>
 
+#import "A2DPCodec.h"
 #import "A2DPProtocol.h"
 #import "A2DPSource.h"
 #import "AVDTPSignaling.h"
 #import "BBLog.h"
 #import "ClassicXPC.h"
+#import "HandsfreeGateway.h"
 
 static int gFailures;
 
@@ -332,6 +334,7 @@ static void TestDiscovery(void) {
 - (int64_t)linkStateForAddress:(NSString *)address { return 2; }
 - (void)closeChannel:(NSUUID *)device psm:(uint16_t)psm {}
 - (void)cancelConnection:(NSUUID *)device {}
+- (void)invalidate {}
 @end
 
 static void *IvarPointer(id object, const char *name) {
@@ -395,6 +398,144 @@ static void TestRoundTimeout(void) {
            @"a link coming up afterwards starts the time again from the link: %@", fromLink);
 }
 
+#pragma mark Security regression tests
+
+static void TestFragmentLimits(void) {
+    printf("AVDTP fragment limits\n");
+    NSMutableString *log = [NSMutableString string];
+    BBLogSetSink(^(NSString *line) { [log appendFormat:@"%@\n", line]; });
+    A2DPSource *source = [[A2DPSource alloc] initWithDevice:Device(nil) mode:SourceModeProbe rate:0 file:nil seconds:0 systemAudio:NO];
+
+    // NOSP < 2 must be discarded
+    uint8_t badStart[] = { (uint8_t)(1 << 4 | kPktStart << 2 | kMsgAccept), 1, kSigDiscover, 0x04, 0x08 };
+    [source signalReceived:[NSData dataWithBytes:badStart length:sizeof(badStart)]];
+    EXPECT(object_getIvar(source, RequiredIvar(source, "_fragment")) == nil, @"NOSP=1 fragment start discarded");
+
+    // Mismatched label on continue must discard fragment
+    uint8_t startOk[] = { (uint8_t)(2 << 4 | kPktStart << 2 | kMsgAccept), 3, kSigDiscover, 0x04, 0x08 };
+    [source signalReceived:[NSData dataWithBytes:startOk length:sizeof(startOk)]];
+    EXPECT(object_getIvar(source, RequiredIvar(source, "_fragment")) != nil, @"valid fragment start accepted");
+    uint8_t wrongLabel[] = { (uint8_t)(3 << 4 | kPktContinue << 2 | kMsgAccept), 0x08, 0x08 };
+    [source signalReceived:[NSData dataWithBytes:wrongLabel length:sizeof(wrongLabel)]];
+    EXPECT(object_getIvar(source, RequiredIvar(source, "_fragment")) == nil, @"mismatched fragment label discarded");
+
+    // Oversized fragment (> 8192 bytes) must be discarded cleanly
+    uint8_t bigStart[2003];
+    bigStart[0] = (uint8_t)(4 << 4 | kPktStart << 2 | kMsgAccept);
+    bigStart[1] = 10;
+    bigStart[2] = kSigDiscover;
+    memset(bigStart + 3, 0xAA, 2000);
+    [source signalReceived:[NSData dataWithBytes:bigStart length:sizeof(bigStart)]];
+    uint8_t bigCont[2001];
+    bigCont[0] = (uint8_t)(4 << 4 | kPktContinue << 2 | kMsgAccept);
+    memset(bigCont + 1, 0xBB, 2000);
+    for (int i = 0; i < 4; i++) [source signalReceived:[NSData dataWithBytes:bigCont length:sizeof(bigCont)]];
+    EXPECT(object_getIvar(source, RequiredIvar(source, "_fragment")) == nil, @"oversized AVDTP fragment (>8192 B) discarded");
+    BBLogSetSink(nil);
+}
+
+static void TestDiscoverEndpointCapAndIteration(void) {
+    printf("DISCOVER endpoint cap and iterative capability query\n");
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        EXPECT(NO, @"socketpair: errno %d", errno);
+        return;
+    }
+    NSMutableString *log = [NSMutableString string];
+    BBLogSetSink(^(NSString *line) { [log appendFormat:@"%@\n", line]; });
+
+    A2DPSource *source = [[A2DPSource alloc] initWithDevice:Device(nil) mode:SourceModeProbe rate:0 file:nil seconds:0 systemAudio:NO];
+    __block int exitCode = -1;
+    source.terminationHandler = ^(int code) { exitCode = code; };
+    L2CAPSocket *ours = [[L2CAPSocket alloc] initWithFD:fds[0] outMTU:672];
+    __weak A2DPSource *weakSource = source;
+    ours.packetHandler = ^(NSData *packet) { [weakSource signalReceived:packet]; };
+    object_setIvar(source, RequiredIvar(source, "_signal"), ours);
+
+    // Build a DISCOVER response with 200 non-sink entries (including invalid SEIDs 0/63 and duplicates)
+    NSMutableData *discoverReply = [NSMutableData data];
+    uint8_t hdr[] = { (uint8_t)(0 << 4 | kPktSingle << 2 | kMsgAccept), kSigDiscover };
+    [discoverReply appendBytes:hdr length:sizeof(hdr)];
+    for (int i = 0; i < 200; i++) {
+        uint8_t seid = (uint8_t)(i % 64);
+        uint8_t entry[2] = { (uint8_t)(seid << 2), (uint8_t)(kMediaAudio << 4 | kSepSource << 3) };
+        [discoverReply appendBytes:entry length:2];
+    }
+
+    L2CAPSocket *peer = [[L2CAPSocket alloc] initWithFD:fds[1] outMTU:672];
+    __weak L2CAPSocket *weakPeer = peer;
+    peer.packetHandler = ^(NSData *packet) {
+        [weakPeer send:discoverReply];
+    };
+    [source discover];
+    BOOL ended = WaitFor(3, ^BOOL { return exitCode != -1; });
+    [peer close];
+    BBLogSetSink(nil);
+
+    NSArray *endpoints = object_getIvar(source, RequiredIvar(source, "_endpoints"));
+    EXPECT(ended && endpoints.count <= 62, @"DISCOVER capped at %lu endpoints (<= 62) and finished without stack overflow", (unsigned long)endpoints.count);
+}
+
+static void TestCodecMTUGuards(void) {
+    printf("Codec minimum MTU guards\n");
+    CodecOptions *options = [CodecOptions new];
+    options.aacVBR = NO;
+
+    A2DPCodec *aptxHD = [A2DPCodec codecWithID:CodecIDAptXHD];
+    CodecConfiguration *aptxCfg = [aptxHD configurationForCapability:aptxHD.fullCapabilityElement sampleRate:48000 options:options];
+    EXPECT(aptxHD != nil && aptxCfg != nil, @"aptX HD configuration built");
+    for (NSNumber *mtu in @[@0, @8, @12]) {
+        NSString *err = nil;
+        id<A2DPEncoder> enc = [aptxHD encoderForConfiguration:aptxCfg outMTU:mtu.unsignedShortValue options:options error:&err];
+        EXPECT(enc == nil && err != nil, @"aptX HD rejects outMTU=%u (%@)", mtu.unsignedShortValue, err);
+    }
+
+    A2DPCodec *aac = [A2DPCodec codecWithID:CodecIDAAC];
+    CodecConfiguration *aacCfg = [aac configurationForCapability:aac.fullCapabilityElement sampleRate:48000 options:options];
+    EXPECT(aac != nil && aacCfg != nil, @"AAC CBR configuration built");
+    for (NSNumber *mtu in @[@0, @8, @12]) {
+        NSString *err = nil;
+        id<A2DPEncoder> enc = [aac encoderForConfiguration:aacCfg outMTU:mtu.unsignedShortValue options:options error:&err];
+        EXPECT(enc == nil && err != nil, @"AAC CBR rejects outMTU=%u (%@)", mtu.unsignedShortValue, err);
+    }
+}
+
+static void TestHandsfreeLimits(void) {
+    printf("HandsfreeGateway AT line bounds and overflow safety\n");
+    // 1. Signed overflow safety on AT+IPHONEACCEV=1,1,2147483647
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        EXPECT(NO, @"socketpair: errno %d", errno);
+        return;
+    }
+    HandsfreeGateway *gw = [[HandsfreeGateway alloc] initWithSocket:[[L2CAPSocket alloc] initWithFD:fds[0] outMTU:128]];
+    __block int reportedBattery = -1;
+    gw.batteryHandler = ^(int percent) { reportedBattery = percent; };
+    L2CAPSocket *peer = [[L2CAPSocket alloc] initWithFD:fds[1] outMTU:128];
+    [peer send:[@"AT+IPHONEACCEV=1,1,2147483647\r" dataUsingEncoding:NSASCIIStringEncoding]];
+    BOOL gotBattery = WaitFor(2, ^BOOL { return reportedBattery >= 0; });
+    EXPECT(gotBattery && reportedBattery == 100, @"AT+IPHONEACCEV overflow clamped safely to %d%%", reportedBattery);
+    [peer close];
+    [gw close];
+
+    // 2. Oversized AT line (> 4096 bytes without \r) closes the channel
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        EXPECT(NO, @"socketpair: errno %d", errno);
+        return;
+    }
+    gw = [[HandsfreeGateway alloc] initWithSocket:[[L2CAPSocket alloc] initWithFD:fds[0] outMTU:128]];
+    __block BOOL closed = NO;
+    gw.closedHandler = ^{ closed = YES; };
+    peer = [[L2CAPSocket alloc] initWithFD:fds[1] outMTU:128];
+    NSMutableData *junk = [NSMutableData dataWithLength:5000];
+    memset(junk.mutableBytes, 'A', junk.length);
+    [peer send:junk];
+    BOOL didClose = WaitFor(2, ^BOOL { return closed; });
+    EXPECT(didClose, @"oversized HFP AT line (>4096 B without CR) closes channel");
+    [peer close];
+    [gw close];
+}
+
 int main(void) {
     @autoreleasepool {
         TestMessageLength();
@@ -402,6 +543,10 @@ int main(void) {
         TestVersion();
         TestDiscovery();
         TestRoundTimeout();
+        TestFragmentLimits();
+        TestDiscoverEndpointCapAndIteration();
+        TestCodecMTUGuards();
+        TestHandsfreeLimits();
         printf("%s (%d failed)\n", gFailures ? "FAIL" : "PASS", gFailures);
         return gFailures ? 1 : 0;
     }

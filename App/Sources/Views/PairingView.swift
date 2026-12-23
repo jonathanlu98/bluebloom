@@ -5,6 +5,7 @@ struct PairingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var pairing: PairingModel
+    @State private var pinInput = ""
 
     // pairing is only passed to supply preview data in snapshot mode
     @MainActor
@@ -66,7 +67,10 @@ struct PairingView: View {
         .padding(20)
         .frame(width: 440)
         .onAppear { pairing.startScan() }
-        .onDisappear { pairing.stopScan() }
+        .onDisappear {
+            pairing.stopScan()
+            pairing.cancelPendingPairing()
+        }
     }
 
     @ViewBuilder
@@ -87,12 +91,12 @@ struct PairingView: View {
                     dismissWindow(id: "pairing")
                 }
                 .controlSize(.small)
-            } else if pairing.state == .pairing(device.address) {
+            } else if pairing.isPairingAddress(device.address) {
                 ProgressView().controlSize(.small)
             } else {
                 Button("Pair") { pairing.pair(device.address) }
                     .controlSize(.small)
-                    .disabled({ if case .pairing = pairing.state { return true } else { return false } }())
+                    .disabled(pairing.isPairingInProgress)
             }
         }
         .padding(.horizontal, 8)
@@ -100,11 +104,42 @@ struct PairingView: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
     }
 
+    private var pinIsValid: Bool {
+        let bytes = Array(pinInput.utf8)
+        return (1...16).contains(bytes.count) && bytes.allSatisfy { $0 >= 0x20 && $0 <= 0x7E }
+    }
+
     @ViewBuilder
     private var statusLine: some View {
         switch pairing.state {
         case .pairing:
             Label("Pairing… confirm on your headphones if asked", systemImage: "link").labelStyle(.compact).font(.callout).foregroundStyle(.secondary)
+        case .confirmingCode(_, let code):
+            HStack(spacing: 8) {
+                Text("Confirm code \(code) matches your device").font(.callout).monospacedDigit()
+                Spacer()
+                Button("Cancel") { pairing.confirmNumericCode(false) }.controlSize(.small)
+                Button("Confirm") { pairing.confirmNumericCode(true) }.controlSize(.small)
+            }
+        case .enteringPIN:
+            HStack(spacing: 8) {
+                TextField("Device PIN", text: $pinInput)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 160)
+                Spacer()
+                Button("Cancel") {
+                    pinInput = ""
+                    pairing.cancelPendingPairing()
+                }
+                .controlSize(.small)
+                Button("Pair") {
+                    let entered = pinInput
+                    pinInput = ""
+                    pairing.submitPIN(entered)
+                }
+                .controlSize(.small)
+                .disabled(!pinIsValid)
+            }
         case .paired:
             Label("Paired", systemImage: "checkmark.circle.fill").labelStyle(.compact).font(.callout).foregroundStyle(.green)
         case .failed:

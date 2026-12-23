@@ -58,6 +58,7 @@ enum DriverState: Equatable {
 enum DriverManager {
     static let installDirectory = "/Library/Audio/Plug-Ins/HAL"
     static let driverName = "BlueBloom.driver"
+    static let clientRequirementPath = installDirectory + "/.app.bluebloom.client-requirement"
 
     static var bundledPath: String { (Bundle.main.resourcePath ?? "") + "/" + driverName }
     static var installedPath: String { installDirectory + "/" + driverName }
@@ -66,11 +67,52 @@ enum DriverManager {
         NSDictionary(contentsOfFile: path + "/Contents/Info.plist")?["CFBundleVersion"] as? String
     }
 
+    static func currentAppDesignatedRequirement() -> String? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var requirement: SecRequirement?
+        guard SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess, let requirement else { return nil }
+        var text: CFString?
+        guard SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text else { return nil }
+        let trimmed = (text as String).trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func codeTeamIdentifier(at path: String) -> String? {
+        let url = URL(fileURLWithPath: path) as CFURL
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any],
+              let teamID = dict[kSecCodeInfoTeamIdentifier as String] as? String,
+              !teamID.isEmpty
+        else { return nil }
+        return teamID
+    }
+
+    static func clientRequirementMatchesCurrentApp(at reqPath: String, targetBinaryPath: String) -> Bool {
+        if let targetTeam = codeTeamIdentifier(at: targetBinaryPath),
+           let appTeam = codeTeamIdentifier(at: Bundle.main.bundlePath),
+           targetTeam == appTeam {
+            return true
+        }
+        guard let expected = currentAppDesignatedRequirement(),
+              let raw = try? String(contentsOfFile: reqPath, encoding: .utf8)
+        else { return false }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+    }
+
     // Decided by the driver's CFBundleVersion (bump it in Driver/Info.plist whenever the driver changes)
+    // and whether the pinned client requirement matches the running app
     static var state: DriverState {
         let manager = FileManager.default
         if manager.fileExists(atPath: installedPath) {
-            return version(at: installedPath) == version(at: bundledPath) ? .current : .outdated
+            let versionOK = version(at: installedPath) == version(at: bundledPath)
+            let clientOK = clientRequirementMatchesCurrentApp(at: clientRequirementPath, targetBinaryPath: installedPath)
+            return (versionOK && clientOK) ? .current : .outdated
         }
         return .missing
     }
@@ -80,7 +122,7 @@ enum DriverManager {
     // against the signing requirement recorded at build time (driverDesignatedRequirement, see App/BUILD.bazel); on mismatch delete it and don't restart coreaudiod
     static func install() -> String? {
         guard FileManager.default.fileExists(atPath: bundledPath) else { return "Driver not found in app bundle" }
-        let arguments = [bundledPath, installDirectory, installedPath, driverDesignatedRequirement]
+        let arguments = [bundledPath, installDirectory, installedPath, driverDesignatedRequirement, Bundle.main.bundlePath, clientRequirementPath]
         if let error = callAppleScriptHandler("installdriver", in: installScript, arguments: arguments) {
             let message = error[NSAppleScript.errorMessage] as? String ?? "\(error)"
             BBLogMessage("Virtual device install did not complete: \(message)")
@@ -92,17 +134,20 @@ enum DriverManager {
 
     // The script source is constant: paths and the signing requirement are passed as handler parameters, not spliced into the source, and escaped with quoted form of before reaching the shell.
     // As root, in order: reject symlinks in the source tree (so cp -R doesn't copy links into HAL and verification doesn't follow them) → copy to a temp folder in the same directory →
-    // verify against the signing requirement recorded at build time → atomic replace (any failure removes the temp folder and keeps the old driver). killall failing (coreaudiod not running) doesn't count as a failure.
+    // verify against the signing requirement recorded at build time → write root-owned client requirement for the app → atomic replace (any failure removes the temp folder and keeps the old driver). killall failing (coreaudiod not running) doesn't count as a failure.
     private static let installScript = #"""
-        on installdriver(sourcePath, installDirectory, installedPath, requirement)
+        on installdriver(sourcePath, installDirectory, installedPath, requirement, appPath, clientReqPath)
             set cmd to "set -e" & linefeed & ¬
                 "src=" & (quoted form of sourcePath) & linefeed & ¬
                 "dir=" & (quoted form of installDirectory) & linefeed & ¬
                 "dst=" & (quoted form of installedPath) & linefeed & ¬
+                "app=" & (quoted form of appPath) & linefeed & ¬
+                "reqPath=" & (quoted form of clientReqPath) & linefeed & ¬
                 "tmp=\"$dir/.bluebloom-install.$$\"" & linefeed & ¬
                 "cleanup() { /bin/rm -rf \"$tmp\"; }" & linefeed & ¬
                 "trap cleanup EXIT" & linefeed & ¬
                 "[ -d \"$src\" ] && [ ! -L \"$src\" ]" & linefeed & ¬
+                "[ -d \"$app\" ] && [ ! -L \"$app\" ]" & linefeed & ¬
                 "if /usr/bin/find \"$src\" -type l | /usr/bin/grep -q .; then echo 'driver bundle contains symlinks' >&2; exit 9; fi" & linefeed & ¬
                 "/bin/mkdir -p \"$dir\"" & linefeed & ¬
                 "/bin/rm -rf \"$tmp\"" & linefeed & ¬
@@ -111,6 +156,15 @@ enum DriverManager {
                 "target=\"$tmp/$(/usr/bin/basename \"$dst\")\"" & linefeed & ¬
                 "[ ! -L \"$target\" ]" & linefeed & ¬
                 "/usr/bin/codesign --verify --strict -R " & (quoted form of ("=" & requirement)) & " \"$target\"" & linefeed & ¬
+                "/usr/sbin/chown -R root:wheel \"$target\"" & linefeed & ¬
+                "/bin/chmod -R go-w \"$target\"" & linefeed & ¬
+                "/usr/bin/codesign --verify --strict \"$app\"" & linefeed & ¬
+                "clientReq=$(/usr/bin/codesign -d -r- \"$app\" 2>&1 | /usr/bin/sed -n 's/^# designated => //p')" & linefeed & ¬
+                "test -n \"$clientReq\"" & linefeed & ¬
+                "printf '%s\\n' \"$clientReq\" > \"$tmp/client-req\"" & linefeed & ¬
+                "/usr/sbin/chown root:wheel \"$tmp/client-req\"" & linefeed & ¬
+                "/bin/chmod 644 \"$tmp/client-req\"" & linefeed & ¬
+                "/bin/mv -f \"$tmp/client-req\" \"$reqPath\"" & linefeed & ¬
                 "/bin/rm -rf \"$dst\"" & linefeed & ¬
                 "/bin/mv \"$target\" \"$dst\"" & linefeed & ¬
                 "{ /usr/bin/killall coreaudiod 2>/dev/null || true; }"
@@ -120,15 +174,18 @@ enum DriverManager {
 
     // For uninstall: delete the installed driver (restarting coreaudiod) and, if present, stop and remove the AWDL helper in one admin prompt
     static func uninstall() -> String? {
-        let hasDriver = FileManager.default.fileExists(atPath: installedPath)
-        let hasHelper = AwdlHelperManager.isInstalledOnDisk || FileManager.default.fileExists(atPath: AwdlHelperManager.socketPath)
+        let fm = FileManager.default
+        let hasDriver = fm.fileExists(atPath: installedPath) || fm.fileExists(atPath: clientRequirementPath)
+        let hasHelper = AwdlHelperManager.isInstalledOnDisk || fm.fileExists(atPath: AwdlHelperManager.socketPath) || fm.fileExists(atPath: AwdlHelperManager.clientRequirementPath)
         guard hasDriver || hasHelper else { return nil }
         let args = [
             hasDriver ? installedPath : "",
+            hasDriver ? clientRequirementPath : "",
             hasHelper ? AwdlHelperManager.label : "",
             hasHelper ? AwdlHelperManager.plistPath : "",
             hasHelper ? AwdlHelperManager.installedPath : "",
             hasHelper ? AwdlHelperManager.socketPath : "",
+            hasHelper ? AwdlHelperManager.clientRequirementPath : "",
         ]
         if let error = callAppleScriptHandler("uninstallall", in: uninstallScript, arguments: args) {
             let message = error[NSAppleScript.errorMessage] as? String ?? "\(error)"
@@ -141,15 +198,15 @@ enum DriverManager {
     }
 
     private static let uninstallScript = #"""
-        on uninstallall(driverPath, daemonLabel, plistPath, helperPath, socketPath)
+        on uninstallall(driverPath, driverReqPath, daemonLabel, plistPath, helperPath, socketPath, helperReqPath)
             set cmd to "set -e" & linefeed
             if daemonLabel is not "" then
                 set cmd to cmd & "{ /bin/launchctl bootout system/" & (quoted form of daemonLabel) & " 2>/dev/null || true; }" & linefeed
                 set cmd to cmd & "{ /sbin/ifconfig awdl0 up 2>/dev/null || true; }" & linefeed
-                set cmd to cmd & "/bin/rm -f " & (quoted form of plistPath) & " " & (quoted form of helperPath) & " " & (quoted form of socketPath) & linefeed
+                set cmd to cmd & "/bin/rm -f " & (quoted form of plistPath) & " " & (quoted form of helperPath) & " " & (quoted form of socketPath) & " " & (quoted form of helperReqPath) & linefeed
             end if
             if driverPath is not "" then
-                set cmd to cmd & "/bin/rm -rf " & (quoted form of driverPath) & linefeed
+                set cmd to cmd & "/bin/rm -rf " & (quoted form of driverPath) & " " & (quoted form of driverReqPath) & linefeed
                 set cmd to cmd & "{ /usr/bin/killall coreaudiod 2>/dev/null || true; }"
             end if
             do shell script cmd with administrator privileges

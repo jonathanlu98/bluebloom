@@ -397,6 +397,8 @@ final class PairingModel {
     enum PairState: Equatable {
         case idle
         case pairing(String)
+        case confirmingCode(String, String)
+        case enteringPIN(String)
         case paired(String)
         case failed(String)
     }
@@ -406,9 +408,31 @@ final class PairingModel {
     private(set) var state: PairState = .idle
     @ObservationIgnored private let bridge = InquiryBridge()
 
+    var isPairingInProgress: Bool {
+        switch state {
+        case .pairing, .confirmingCode, .enteringPIN: return true
+        case .idle, .paired, .failed: return false
+        }
+    }
+
+    func isPairingAddress(_ address: String) -> Bool {
+        switch state {
+        case .pairing(let target), .confirmingCode(let target, _), .enteringPIN(let target):
+            return target == address
+        case .idle, .paired, .failed:
+            return false
+        }
+    }
+
     init() {
         bridge.onFound = { [weak self] device in MainActor.assumeIsolated { self?.add(device) } }
         bridge.onComplete = { [weak self] in MainActor.assumeIsolated { self?.scanning = false } }
+        bridge.onUserConfirmation = { [weak self] address, code in
+            MainActor.assumeIsolated { self?.state = .confirmingCode(address, code) }
+        }
+        bridge.onPINRequest = { [weak self] address in
+            MainActor.assumeIsolated { self?.state = .enteringPIN(address) }
+        }
         bridge.onPairFinished = { [weak self] address, ok in
             MainActor.assumeIsolated {
                 self?.state = ok ? .paired(address) : .failed(address)
@@ -442,6 +466,27 @@ final class PairingModel {
         if !bridge.pair(device) { state = .failed(address) }
     }
 
+    func confirmNumericCode(_ accept: Bool) {
+        guard case .confirmingCode(let address, _) = state else { return }
+        state = accept ? .pairing(address) : .failed(address)
+        bridge.replyUserConfirmation(accept)
+    }
+
+    func submitPIN(_ pin: String) {
+        guard case .enteringPIN(let address) = state else { return }
+        if bridge.replyPIN(pin) {
+            state = .pairing(address)
+        } else {
+            state = .failed(address)
+        }
+    }
+
+    func cancelPendingPairing() {
+        guard isPairingInProgress else { return }
+        bridge.cancelPairing()
+        state = .idle
+    }
+
     private func add(_ device: IOBluetoothDevice) {
         guard let address = device.addressString else { return }
         let entry = Found(address: address, name: device.name ?? address,
@@ -458,6 +503,8 @@ final class PairingModel {
 final class InquiryBridge: NSObject, IOBluetoothDeviceInquiryDelegate, IOBluetoothDevicePairDelegate {
     var onFound: ((IOBluetoothDevice) -> Void)?
     var onComplete: (() -> Void)?
+    var onUserConfirmation: ((String, String) -> Void)?
+    var onPINRequest: ((String) -> Void)?
     var onPairFinished: ((String, Bool) -> Void)?
     private var inquiry: IOBluetoothDeviceInquiry?
     private var pairing: IOBluetoothDevicePair?
@@ -486,6 +533,33 @@ final class InquiryBridge: NSObject, IOBluetoothDeviceInquiryDelegate, IOBluetoo
         return result == kIOReturnSuccess
     }
 
+    func replyUserConfirmation(_ accept: Bool) {
+        pairing?.replyUserConfirmation(accept)
+        if !accept {
+            pairing?.stop()
+            pairing = nil
+        }
+    }
+
+    func replyPIN(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard (1...16).contains(bytes.count), bytes.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }), let pairing else {
+            cancelPairing()
+            return false
+        }
+        var pin = BluetoothPINCode()
+        withUnsafeMutableBytes(of: &pin.data) { raw in
+            bytes.withUnsafeBytes { src in raw.copyMemory(from: src) }
+        }
+        pairing.replyPINCode(bytes.count, pinCode: &pin)
+        return true
+    }
+
+    func cancelPairing() {
+        pairing?.stop()
+        pairing = nil
+    }
+
     func deviceInquiryDeviceFound(_ sender: IOBluetoothDeviceInquiry!, device: IOBluetoothDevice!) {
         if let device { onMainThread { self.onFound?(device) } }
     }
@@ -498,15 +572,18 @@ final class InquiryBridge: NSObject, IOBluetoothDeviceInquiryDelegate, IOBluetoo
         onMainThread { self.onComplete?() }
     }
 
-    // Headphones usually pair with a "just confirm" method; confirm automatically
+    // Require explicit user confirmation of the 6-digit passkey to protect Bluetooth SSP against MITM
     func devicePairingUserConfirmationRequest(_ sender: Any!, numericValue: BluetoothNumericValue) {
-        (sender as? IOBluetoothDevicePair)?.replyUserConfirmation(true)
+        let address = (sender as? IOBluetoothDevicePair)?.device()?.addressString ?? ""
+        let code = String(format: "%06u", numericValue)
+        BBLogMessage("Pairing confirmation code requested for \(address): \(code)")
+        onMainThread { self.onUserConfirmation?(address, code) }
     }
 
     func devicePairingPINCodeRequest(_ sender: Any!) {
-        var pin = BluetoothPINCode()
-        pin.data.0 = 0x30; pin.data.1 = 0x30; pin.data.2 = 0x30; pin.data.3 = 0x30
-        (sender as? IOBluetoothDevicePair)?.replyPINCode(4, pinCode: &pin)
+        let address = (sender as? IOBluetoothDevicePair)?.device()?.addressString ?? ""
+        BBLogMessage("Pairing PIN requested for \(address)")
+        onMainThread { self.onPINRequest?(address) }
     }
 
     func devicePairingFinished(_ sender: Any!, error: IOReturn) {
