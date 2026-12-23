@@ -12,6 +12,10 @@ cc_library(
 cc_library(
     name = "awdl_helper_lib",
     srcs = ["AwdlHelper.c"],
+    linkopts = [
+        "-framework", "CoreFoundation",
+        "-framework", "Security",
+    ],
     deps = [":managed_interfaces"],
 )
 
@@ -36,5 +40,9 @@ cc_test(
     args = ["$(rootpath :BlueBloomAWDLHelper)"],
     copts = ["-std=gnu11"],
     data = [":BlueBloomAWDLHelper"],
+    linkopts = [
+        "-framework", "CoreFoundation",
+        "-framework", "Security",
+    ],
     deps = [":managed_interfaces"],
 )
