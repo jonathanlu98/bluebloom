@@ -201,13 +201,19 @@ extension MicrophoneHAL {
         // A failed read (the process just went away) counts as no input, so a stale object never keeps a call going
         microphoneUsers: {
             let ownPID = ProcessInfo.processInfo.processIdentifier
+            // Only asked for a program that reports no input device
+            lazy var microphoneRunning = objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices).contains { device in
+                !objects(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput).isEmpty
+                    && AudioOutput.property(device, kAudioDevicePropertyTransportType, UInt32(0)) != kAudioDeviceTransportTypeVirtual
+                    && (AudioOutput.property(device, kAudioDevicePropertyDeviceIsRunningSomewhere, UInt32(0)) ?? 0) != 0
+            }
             return objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList).compactMap { process in
                 guard let pid = AudioOutput.property(process, kAudioProcessPropertyPID, pid_t(0)), pid != ownPID,
                       (AudioOutput.property(process, kAudioProcessPropertyIsRunningInput, UInt32(0)) ?? 0) != 0 else { return nil }
                 let transports = objects(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput).map {
                     AudioOutput.property($0, kAudioDevicePropertyTransportType, UInt32(0))
                 }
-                return isMicrophone(inputTransports: transports) ? pid : nil
+                return isMicrophone(inputTransports: transports, microphoneRunning: microphoneRunning) ? pid : nil
             }
         },
         name: { NSRunningApplication(processIdentifier: $0)?.localizedName ?? "pid \($0)" },
@@ -217,9 +223,11 @@ extension MicrophoneHAL {
     )
 
     // The transport types of the devices a program runs input on (nil: could not be read): a microphone unless all of them are
-    // virtual. Without any reported it counts too, rather than missing a call
-    static func isMicrophone(inputTransports: [UInt32?]) -> Bool {
-        inputTransports.isEmpty || inputTransports.contains { $0 != kAudioDeviceTransportTypeVirtual }
+    // virtual. Without any reported it counts too, rather than missing a call, but only while some microphone runs: a program
+    // can keep its input state with no device at all (seen 2026-12-22, macOS 27.3: MediaRemoteUIService), and that would be a
+    // call that never ends
+    static func isMicrophone(inputTransports: [UInt32?], microphoneRunning: @autoclosure () -> Bool) -> Bool {
+        inputTransports.isEmpty ? microphoneRunning() : inputTransports.contains { $0 != kAudioDeviceTransportTypeVirtual }
     }
 
     private static func objects(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
