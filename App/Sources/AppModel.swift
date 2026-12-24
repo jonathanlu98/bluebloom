@@ -486,7 +486,8 @@ final class AppModel {
 
     // Stopping is asynchronous (closes the stream and releases the headphones; 5–10 s when handing back to macOS): a start requested while stopping waits until the stop finishes;
     // the callback only clears the controller it stopped, so a controller created during the stop isn't dropped
-    func stopController(after commands: [HeadsetCommand] = [], then next: (() -> Void)? = nil) {
+    // handBack: macOS connects the headphones again, for when Blue Bloom does not take them over right after
+    func stopController(after commands: [HeadsetCommand] = [], handBack: Bool = false, then next: (() -> Void)? = nil) {
         guard let controller else {
             next?()
             return
@@ -494,7 +495,7 @@ final class AppModel {
         BBLogMessage("Disabling")
         stopping = true
         resetCoexistenceStutter(blockStats: true)
-        controller.stop(after: commands) { [weak self] in
+        controller.stop(after: commands, handBack: handBack) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if self.controller === controller {
@@ -1096,7 +1097,8 @@ final class AppModel {
         devices.setMode(mode, for: address)
         guard address == settings.activeDevice else { return }
         endCallHandover(reason: "mode changed")
-        restartController()
+        // Left to macOS from now on: it has to connect them, startController does not
+        stopController(handBack: mode == .system) { [weak self] in self?.startController() }
     }
 
     // Preferred codec: while streaming, don't disconnect the headphones; close the stream and reconfigure with the new codec
@@ -1557,7 +1559,7 @@ final class AppModel {
             if parts == 0 { done() }
         }
         runTrigger(trigger, excluding: own, budget: HeadsetCommandLeaveBudgetSeconds, then: part)
-        stopController(after: own.map { headsetCommands(for: $0).filter { $0.trigger == trigger } } ?? [], then: part)
+        stopController(after: own.map { headsetCommands(for: $0).filter { $0.trigger == trigger } } ?? [], handBack: true, then: part)
     }
 
     // A moment only the app knows (Blue Bloom switched on or off, quitting, the Mac woke): its commands for the given
@@ -1620,7 +1622,7 @@ final class AppModel {
         abandonCallHandover(reason: "uninstalling")
         awdlClient.releaseSync()
         awdlSuppressed = false
-        stopController { [weak self] in
+        stopController(handBack: true) { [weak self] in
             guard let self else { return }
             if let error = DriverManager.uninstall() {
                 self.uninstalling = false

@@ -116,7 +116,9 @@ NS_ASSUME_NONNULL_BEGIN
 // The same, running these commands first when the session has the headphones (the app's commands for being switched off or
 // quitting), in one round with the plan's commands for giving the headphones up: one time limit for all
 // (HeadsetCommandLeaveBudgetSeconds), and what several of them would do alike is done once
-- (void)stopAfterCommands:(NSArray<HeadsetCommand *> *)commands completion:(nullable dispatch_block_t)completion;
+// handBack: ask macOS to connect the headphones again (handToSystemWithReason:), which takes a few seconds longer. Without it
+// they are left disconnected: only for a stop that takes them over again right away
+- (void)stopAfterCommands:(NSArray<HeadsetCommand *> *)commands handBack:(BOOL)handBack completion:(nullable dispatch_block_t)completion;
 // Hand the headphones to macOS for now (the app uses it while a call needs their microphone): the session drops the link and
 // asks bluetoothd to connect them as usual (A2DPSource handToSystemWithReason:), then the controller keeps running in
 // LinkStatusSystem and does not take them over again until connectNow. NO, doing nothing, when no session holds them

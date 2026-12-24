@@ -162,6 +162,32 @@ static void TestConnectWhileStopping(BOOL handedOver) {
     EXPECT(Reconnecting(controller, old) && controller.isRunning, @"Connect after the stop starts again");
 }
 
+// Switching off, quitting: macOS is asked to connect the headphones again, unless they are taken over again right away
+static void TestStopHandsBack(BOOL handBack) {
+    printf("stop-%s\n", handBack ? "hands-back" : "without-handing-back");
+    StreamController *controller = StreamingController([NSMutableArray array]);
+    A2DPSource *session = Session(controller);
+    __block int stopped = 0;
+    [controller stopAfterCommands:@[] handBack:handBack completion:^{ stopped++; }];
+    BOOL handed = *(BOOL *)IvarAddress(session, "_handToSystem");
+    int exitCode = *(int *)IvarAddress(session, "_exitCode");
+    EXPECT(handed == handBack && exitCode == (handBack ? SourceExitHandedToSystem : 0), @"handed to macOS: %d (exit code %d)", handed, exitCode);
+    session.terminationHandler(exitCode);
+    EXPECT(stopped == 1 && controller.status == LinkStatusStopped && !Session(controller) && gStarts == 0, @"then stopped (status %ld)", (long)controller.status);
+}
+
+// Headphones Blue Bloom never took over are left alone
+static void TestStopBeforeTakeover(void) {
+    printf("stop-before-takeover\n");
+    StreamController *controller = StreamingController([NSMutableArray array]);
+    A2DPSource *session = Session(controller);
+    ((SourceTakeover *)IvarAddress(session, "_takeover"))->method = SourceTakeoverNone;
+    [controller stopAfterCommands:@[] handBack:YES completion:nil];
+    EXPECT(!*(BOOL *)IvarAddress(session, "_handToSystem"), @"not handed over");
+    session.terminationHandler(0);
+    EXPECT(controller.status == LinkStatusStopped && !Session(controller), @"stopped");
+}
+
 static void TestConnectFromStopCompletion(void) {
     printf("connect-from-stop-completion\n");
     StreamController *controller = StreamingController([NSMutableArray array]);
@@ -202,6 +228,9 @@ int main(void) {
         TestRefusedHandoverKeepsConnect();
         TestConnectWhileStopping(NO);
         TestConnectWhileStopping(YES);
+        TestStopHandsBack(YES);
+        TestStopHandsBack(NO);
+        TestStopBeforeTakeover();
         TestConnectFromStopCompletion();
         TestOffersHandsfree();
         printf("%s: %d failure%s\n", gFailures ? "FAILED" : "ALL PASSED", gFailures, gFailures == 1 ? "" : "s");

@@ -504,10 +504,17 @@ static const double kLaunchSettleSeconds = 2;
 }
 
 - (void)stopWithCompletion:(dispatch_block_t)completion {
-    [self stopAfterCommands:@[] completion:completion];
+    [self stopAfterCommands:@[] handBack:YES completion:completion];
 }
 
-- (void)stopAfterCommands:(NSArray<HeadsetCommand *> *)commands completion:(dispatch_block_t)completion {
+// Closing our channels is not enough to give the headphones back: macOS lost its own when they were taken over, so nothing uses
+// the link anymore and it drops about 2 s later (WH-1000XM5, 2026-12-22)
+static void EndSession(A2DPSource *session, BOOL handBack) {
+    if (handBack && [session handToSystemWithReason:@"disabled, handing the headphones back to macOS"]) return;
+    [session stopWithReason:@"disabled" exitCode:0];
+}
+
+- (void)stopAfterCommands:(NSArray<HeadsetCommand *> *)commands handBack:(BOOL)handBack completion:(dispatch_block_t)completion {
     _connectRequested = NO;
     _skipPassiveWarmupNext = NO;
     // Whoever waits for the stop (switching off, quitting, other headphones chosen) hears back only once no RFCOMM channel of
@@ -555,7 +562,7 @@ static const double kLaunchSettleSeconds = 2;
         }
         if (!leaving.count) {
             if (_controlChannel.linkUp && !_systemLinkUp) [_controlChannel linkLost];
-            [session stopWithReason:@"disabled" exitCode:0];
+            EndSession(session, handBack);
             return;
         }
         BBLog(@"Before giving the headphones up: running %lu headset command(s), for %.1f s at most", (unsigned long)leaving.count, HeadsetCommandLeaveBudgetSeconds);
@@ -568,7 +575,7 @@ static const double kLaunchSettleSeconds = 2;
             if (strongSelf && strongSelf->_controlChannel.linkUp && !strongSelf->_systemLinkUp) {
                 [strongSelf->_controlChannel linkLost];
             }
-            [session stopWithReason:@"disabled" exitCode:0];
+            EndSession(session, handBack);
         };
         [session sendAutomaticCommands:leaving completion:^(NSDictionary<NSString *, NSNumber *> *outcomes) { stop(); }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(HeadsetCommandLeaveBudgetSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), stop);
