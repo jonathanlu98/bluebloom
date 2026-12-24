@@ -1,0 +1,625 @@
+{
+  "format": 3,
+  "requires": [
+    "controls",
+    "frames",
+    "choice",
+    "toggle",
+    "query",
+    "sequence",
+    "linkReady",
+    "checksum.crc16-modbus"
+  ],
+  "minAppVersion": "1.2.0",
+  "id": "app.bluebloom.nothing-headphone-1-pro",
+  "version": "1.2.0",
+  "name": {
+    "en": "Nothing Headphone (1) Pro: ANC, EQ & LDAC",
+    "zh-Hans": "Nothing Headphone (1) Pro：降噪、均衡器与 LDAC",
+    "zh-Hant": "Nothing Headphone (1) Pro：降噪、等化器與 LDAC",
+    "ja": "Nothing Headphone (1) Pro：ANC・EQ・LDAC",
+    "ko": "Nothing Headphone (1) Pro: ANC, EQ 및 LDAC",
+    "de": "Nothing Headphone (1) Pro: ANC, EQ & LDAC",
+    "fr": "Nothing Headphone (1) Pro : ANC, égaliseur et LDAC",
+    "es": "Nothing Headphone (1) Pro: ANC, ecualizador y LDAC"
+  },
+  "description": {
+    "en": "Noise control, EQ presets, low latency, wear detection and the LDAC setting of Nothing Headphone (1) Pro. The headphones reconnect when LDAC is changed.",
+    "zh-Hans": "控制 Nothing Headphone (1) Pro 的降噪模式、均衡器预设、低延迟、佩戴检测与 LDAC 设置。更改 LDAC 时耳机会重新连接。",
+    "zh-Hant": "控制 Nothing Headphone (1) Pro 的降噪模式、等化器預設、低延遲、配戴偵測與 LDAC 設定。變更 LDAC 時耳機會重新連線。",
+    "ja": "Nothing Headphone (1) Pro のノイズコントロール、EQプリセット、低遅延、装着検出、LDAC の設定を操作します。LDAC を変更するとヘッドホンは再接続します。",
+    "ko": "Nothing Headphone (1) Pro의 노이즈 제어, EQ 프리셋, 저지연, 착용 감지 및 LDAC 설정을 제어합니다. LDAC를 변경하면 헤드폰이 다시 연결됩니다.",
+    "de": "Steuert Geräuschkontrolle, EQ-Voreinstellungen, niedrige Latenz, Trageerkennung und die LDAC-Einstellung des Nothing Headphone (1) Pro. Beim Ändern von LDAC verbindet sich der Kopfhörer neu.",
+    "fr": "Contrôle le bruit, les préréglages d’égaliseur, la faible latence, la détection du port et le réglage LDAC du Nothing Headphone (1) Pro. Le casque se reconnecte quand le LDAC est modifié.",
+    "es": "Controla el ruido, los preajustes de ecualizador, la baja latencia, la detección de uso y el ajuste LDAC de los Nothing Headphone (1) Pro. Los auriculares se vuelven a conectar al cambiar LDAC."
+  },
+  "author": "sudosu",
+  "match": [
+    {
+      "name": "*Headphone (1) Pro*"
+    }
+  ],
+  "transport": {
+    "type": "rfcomm",
+    "service": "aeac4a03-dff5-498f-843a-34487cf133eb",
+    "channel": 15
+  },
+  "frames": {
+    "nothing": {
+      "layout": "55 60 01 {body} {crc:crc16-modbus}",
+      "crc": {
+        "from": 0
+      }
+    }
+  },
+  "controls": [
+    {
+      "id": "anc",
+      "type": "choice",
+      "name": {
+        "en": "Noise Control",
+        "zh-Hans": "降噪模式",
+        "zh-Hant": "降噪模式",
+        "ja": "ノイズコントロール",
+        "ko": "노이즈 제어",
+        "de": "Geräuschkontrolle",
+        "fr": "Contrôle du bruit",
+        "es": "Control de ruido"
+      },
+      "icon": "ear.and.waveform",
+      "provides": "nothing.anc",
+      "options": [
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "zh-Hans": "关",
+            "zh-Hant": "關閉",
+            "ja": "オフ",
+            "ko": "끔",
+            "de": "Aus",
+            "fr": "Désactivé",
+            "es": "Desactivado"
+          },
+          "bytes": "05"
+        },
+        {
+          "value": "transparency",
+          "label": {
+            "en": "Transparency",
+            "zh-Hans": "通透",
+            "zh-Hant": "通透",
+            "ja": "外部音取り込み",
+            "ko": "주변음 허용",
+            "de": "Transparenz",
+            "fr": "Transparence",
+            "es": "Transparencia"
+          },
+          "bytes": "07"
+        },
+        {
+          "value": "adaptive",
+          "label": {
+            "en": "ANC: Adaptive",
+            "zh-Hans": "降噪：自适应",
+            "zh-Hant": "降噪：自適應",
+            "ja": "ANC：アダプティブ",
+            "ko": "ANC: 적응형",
+            "de": "ANC: Adaptiv",
+            "fr": "ANC : adaptative",
+            "es": "ANC: adaptativa"
+          },
+          "bytes": "04"
+        },
+        {
+          "value": "high",
+          "label": {
+            "en": "ANC: High",
+            "zh-Hans": "降噪：强",
+            "zh-Hant": "降噪：強",
+            "ja": "ANC：強",
+            "ko": "ANC: 강",
+            "de": "ANC: Stark",
+            "fr": "ANC : forte",
+            "es": "ANC: alta"
+          },
+          "bytes": "01"
+        },
+        {
+          "value": "mid",
+          "label": {
+            "en": "ANC: Mid",
+            "zh-Hans": "降噪：中",
+            "zh-Hant": "降噪：中",
+            "ja": "ANC：中",
+            "ko": "ANC: 중",
+            "de": "ANC: Mittel",
+            "fr": "ANC : moyenne",
+            "es": "ANC: media"
+          },
+          "bytes": "02"
+        },
+        {
+          "value": "low",
+          "label": {
+            "en": "ANC: Low",
+            "zh-Hans": "降噪：弱",
+            "zh-Hant": "降噪：弱",
+            "ja": "ANC：弱",
+            "ko": "ANC: 약",
+            "de": "ANC: Schwach",
+            "fr": "ANC : faible",
+            "es": "ANC: baja"
+          },
+          "bytes": "03"
+        }
+      ],
+      "set": {
+        "frame": "nothing",
+        "body": "0F F0 03 00 {seq:u8} 01 {bytes} 00",
+        "ack": {
+          "match": "55 ?? ?? 0F 70 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "nothing",
+        "body": "1E C0 00 00 {seq:u8}",
+        "reply": {
+          "match": "55 ?? ?? 1E 40 ?? ?? ?? ?? ??",
+          "timeout": 1.5,
+          "field": {
+            "offset": 9,
+            "type": "u8",
+            "map": {
+              "0": "off",
+              "5": "off",
+              "7": "transparency",
+              "1": "high",
+              "2": "mid",
+              "3": "low",
+              "4": "adaptive"
+            }
+          }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq",
+      "type": "choice",
+      "name": {
+        "en": "EQ Preset",
+        "zh-Hans": "均衡器预设",
+        "zh-Hant": "等化器預設",
+        "ja": "EQプリセット",
+        "ko": "EQ 프리셋",
+        "de": "EQ-Voreinstellung",
+        "fr": "Préréglage d’égaliseur",
+        "es": "Preajuste de ecualizador"
+      },
+      "icon": "slider.horizontal.3",
+      "provides": "nothing.eq",
+      "options": [
+        {
+          "value": "balanced",
+          "label": {
+            "en": "Balanced",
+            "zh-Hans": "均衡",
+            "zh-Hant": "均衡",
+            "ja": "バランス",
+            "ko": "균형",
+            "de": "Ausgewogen",
+            "fr": "Équilibré",
+            "es": "Equilibrado"
+          },
+          "bytes": "00"
+        },
+        {
+          "value": "voice",
+          "label": {
+            "en": "More Voice",
+            "zh-Hans": "增强人声",
+            "zh-Hant": "增強人聲",
+            "ja": "ボイス強調",
+            "ko": "음성 강조",
+            "de": "Mehr Stimme",
+            "fr": "Plus de voix",
+            "es": "Más voz"
+          },
+          "bytes": "01"
+        },
+        {
+          "value": "treble",
+          "label": {
+            "en": "More Treble",
+            "zh-Hans": "增强高音",
+            "zh-Hant": "增強高音",
+            "ja": "高音強調",
+            "ko": "고음 강조",
+            "de": "Mehr Höhen",
+            "fr": "Plus d’aigus",
+            "es": "Más agudos"
+          },
+          "bytes": "02"
+        },
+        {
+          "value": "bass",
+          "label": {
+            "en": "More Bass",
+            "zh-Hans": "增强低音",
+            "zh-Hant": "增強低音",
+            "ja": "低音強調",
+            "ko": "저음 강조",
+            "de": "Mehr Bass",
+            "fr": "Plus de basses",
+            "es": "Más graves"
+          },
+          "bytes": "03"
+        },
+        {
+          "value": "detail",
+          "label": {
+            "en": "More Detail",
+            "zh-Hans": "增强细节",
+            "zh-Hant": "增強細節",
+            "ja": "ディテール強調",
+            "ko": "디테일 강조",
+            "de": "Mehr Details",
+            "fr": "Plus de détails",
+            "es": "Más detalle"
+          },
+          "bytes": "07"
+        },
+        {
+          "value": "custom",
+          "label": {
+            "en": "Custom",
+            "zh-Hans": "自定义",
+            "zh-Hant": "自訂",
+            "ja": "カスタム",
+            "ko": "사용자 지정",
+            "de": "Benutzerdefiniert",
+            "fr": "Personnalisé",
+            "es": "Personalizado"
+          },
+          "bytes": "05"
+        }
+      ],
+      "set": {
+        "frame": "nothing",
+        "body": "10 F0 02 00 {seq:u8} {bytes} 00",
+        "ack": {
+          "match": "55 ?? ?? 10 70 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "nothing",
+        "body": "1F C0 00 00 {seq:u8}",
+        "reply": {
+          "match": "55 ?? ?? 1F 40 ?? ?? ?? ??",
+          "timeout": 1.5,
+          "field": {
+            "offset": 8,
+            "type": "u8",
+            "map": {
+              "0": "balanced",
+              "1": "voice",
+              "2": "treble",
+              "3": "bass",
+              "5": "custom",
+              "6": "custom",
+              "7": "detail"
+            }
+          }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "advanced-eq",
+      "type": "toggle",
+      "name": {
+        "en": "Advanced EQ",
+        "zh-Hans": "高级均衡器",
+        "zh-Hant": "進階等化器",
+        "ja": "アドバンストEQ",
+        "ko": "고급 EQ",
+        "de": "Erweiterter EQ",
+        "fr": "Égaliseur avancé",
+        "es": "Ecualizador avanzado"
+      },
+      "icon": "slider.vertical.3",
+      "provides": "nothing.advanced-eq",
+      "options": [
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "zh-Hans": "关",
+            "zh-Hant": "關閉",
+            "ja": "オフ",
+            "ko": "끔",
+            "de": "Aus",
+            "fr": "Désactivé",
+            "es": "Desactivado"
+          },
+          "bytes": "00"
+        },
+        {
+          "value": "on",
+          "label": {
+            "en": "On",
+            "zh-Hans": "开",
+            "zh-Hant": "開啟",
+            "ja": "オン",
+            "ko": "켬",
+            "de": "Ein",
+            "fr": "Activé",
+            "es": "Activado"
+          },
+          "bytes": "01"
+        }
+      ],
+      "set": {
+        "frame": "nothing",
+        "body": "4F F0 02 00 {seq:u8} {bytes} 00",
+        "ack": {
+          "match": "55 ?? ?? 4F 70 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "nothing",
+        "body": "4C C0 00 00 {seq:u8}",
+        "reply": {
+          "match": "55 ?? ?? 4C 40 ?? ?? ?? ??",
+          "timeout": 1.5,
+          "field": {
+            "offset": 8,
+            "type": "u8",
+            "map": {
+              "0": "off",
+              "1": "on"
+            }
+          }
+        }
+      },
+      "onConnect": "query",
+      "refreshControls": [
+        "eq"
+      ]
+    },
+    {
+      "id": "low-latency",
+      "type": "toggle",
+      "name": {
+        "en": "Low Latency",
+        "zh-Hans": "低延迟",
+        "zh-Hant": "低延遲",
+        "ja": "低遅延",
+        "ko": "저지연",
+        "de": "Niedrige Latenz",
+        "fr": "Faible latence",
+        "es": "Baja latencia"
+      },
+      "icon": "timer",
+      "provides": "nothing.low-latency",
+      "options": [
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "zh-Hans": "关",
+            "zh-Hant": "關閉",
+            "ja": "オフ",
+            "ko": "끔",
+            "de": "Aus",
+            "fr": "Désactivé",
+            "es": "Desactivado"
+          },
+          "bytes": "02"
+        },
+        {
+          "value": "on",
+          "label": {
+            "en": "On",
+            "zh-Hans": "开",
+            "zh-Hant": "開啟",
+            "ja": "オン",
+            "ko": "켬",
+            "de": "Ein",
+            "fr": "Activé",
+            "es": "Activado"
+          },
+          "bytes": "01"
+        }
+      ],
+      "set": {
+        "frame": "nothing",
+        "body": "40 F0 02 00 {seq:u8} {bytes} 00",
+        "ack": {
+          "match": "55 ?? ?? 40 70 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "nothing",
+        "body": "41 C0 00 00 {seq:u8}",
+        "reply": {
+          "match": "55 ?? ?? 41 40 ?? ?? ?? ??",
+          "timeout": 1.5,
+          "field": {
+            "offset": 8,
+            "type": "u8",
+            "map": {
+              "0": "off",
+              "1": "on",
+              "2": "off"
+            }
+          }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "wear",
+      "type": "toggle",
+      "name": {
+        "en": "Wear Detection",
+        "zh-Hans": "佩戴检测",
+        "zh-Hant": "配戴偵測",
+        "ja": "装着検出",
+        "ko": "착용 감지",
+        "de": "Trageerkennung",
+        "fr": "Détection du port",
+        "es": "Detección de uso"
+      },
+      "icon": "headphones",
+      "provides": "nothing.wear",
+      "options": [
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "zh-Hans": "关",
+            "zh-Hant": "關閉",
+            "ja": "オフ",
+            "ko": "끔",
+            "de": "Aus",
+            "fr": "Désactivé",
+            "es": "Desactivado"
+          },
+          "bytes": "00"
+        },
+        {
+          "value": "on",
+          "label": {
+            "en": "On",
+            "zh-Hans": "开",
+            "zh-Hant": "開啟",
+            "ja": "オン",
+            "ko": "켬",
+            "de": "Ein",
+            "fr": "Activé",
+            "es": "Activado"
+          },
+          "bytes": "01"
+        }
+      ],
+      "set": {
+        "frame": "nothing",
+        "body": "04 F0 03 00 {seq:u8} 01 01 {bytes}",
+        "ack": {
+          "match": "55 ?? ?? 04 70 *",
+          "timeout": 1.5
+        }
+      },
+      "query": {
+        "frame": "nothing",
+        "body": "0E C0 00 00 {seq:u8}",
+        "reply": {
+          "match": "55 ?? ?? 0E 40 ?? ?? ?? ?? ?? ??",
+          "timeout": 1.5,
+          "field": {
+            "offset": 10,
+            "type": "u8",
+            "map": {
+              "0": "off",
+              "1": "on"
+            }
+          }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "ldac",
+      "type": "toggle",
+      "name": "LDAC",
+      "icon": "waveform",
+      "provides": "nothing.ldac",
+      "options": [
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "zh-Hans": "关",
+            "zh-Hant": "關閉",
+            "ja": "オフ",
+            "ko": "끔",
+            "de": "Aus",
+            "fr": "Désactivé",
+            "es": "Desactivado"
+          },
+          "bytes": "00"
+        },
+        {
+          "value": "on",
+          "label": {
+            "en": "On",
+            "zh-Hans": "开",
+            "zh-Hant": "開啟",
+            "ja": "オン",
+            "ko": "켬",
+            "de": "Ein",
+            "fr": "Activé",
+            "es": "Activado"
+          },
+          "bytes": "02"
+        }
+      ],
+      "set": {
+        "frame": "nothing",
+        "body": "1C F0 01 00 {seq:u8} {bytes}"
+      },
+      "query": {
+        "frame": "nothing",
+        "body": "29 C0 00 00 {seq:u8}",
+        "reply": {
+          "match": "55 ?? ?? 29 40 ?? ?? ?? ??",
+          "timeout": 1.5,
+          "field": {
+            "offset": 8,
+            "type": "u8",
+            "map": {
+              "0": "off",
+              "2": "on"
+            }
+          }
+        }
+      },
+      "onConnect": "query"
+    }
+  ],
+  "commands": [
+    {
+      "name": {
+        "en": "Start session",
+        "zh-Hans": "开始会话",
+        "zh-Hant": "開始工作階段",
+        "ja": "セッション開始",
+        "ko": "세션 시작",
+        "de": "Sitzung starten",
+        "fr": "Démarrer la session",
+        "es": "Iniciar sesión"
+      },
+      "trigger": "linkReady",
+      "order": -100,
+      "steps": [
+        {
+          "send": {
+            "frame": "nothing",
+            "body": "01 C0 00 00 {seq:u8}"
+          }
+        },
+        {
+          "expect": "55 ?? ?? 01 40 *",
+          "timeout": 1,
+          "onFail": "continue"
+        }
+      ]
+    }
+  ]
+}
