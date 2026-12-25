@@ -1,0 +1,247 @@
+{
+  "format": 3,
+  "requires": [
+    "controls",
+    "frames",
+    "choice",
+    "toggle",
+    "query",
+    "sequence"
+  ],
+  "minAppVersion": "1.2.0",
+  "id": "io.github.redmagikarp13.redmi-buds-8-pro",
+  "version": "1.0.0",
+  "name": {
+    "en": "REDMI Buds 8 Pro: ANC, EQ, Game Mode & Settings",
+    "pt": "REDMI Buds 8 Pro: ANC, EQ, Modo Jogo e Ajustes"
+  },
+  "description": {
+    "en": "Controls Noise Control (Off / ANC / Transparency), Adaptive ANC, EQ Preset (Balanced / Vocal / Bass / Treble / Custom), Game Mode (Low Latency), Dual Connection and Auto-Answer on REDMI Buds 8 Pro over JieLi RCSP / MIWEAR RFCOMM.",
+    "pt": "Controla Controle de Ruído (Desligado / ANC / Transparência), ANC Adaptativo, Preset de EQ (Equilibrado / Vocal / Graves / Agudos / Personalizado), Modo Jogo (Baixa Latência), Conexão Dupla e Atendimento Automático no REDMI Buds 8 Pro via JieLi RCSP / MIWEAR RFCOMM."
+  },
+  "author": "redmagikarp13",
+  "homepage": "https://github.com/redmagikarp13",
+  "match": [
+    {
+      "name": "*REDMI Buds 8 Pro*"
+    },
+    {
+      "name": "*Redmi Buds 8 Pro*"
+    }
+  ],
+  "transport": {
+    "type": "rfcomm",
+    "service": "0000fd2d-0000-1000-8000-00805f9b34fb",
+    "channel": 28
+  },
+  "frames": {
+    "rcspGet": {
+      "layout": "FE DC BA C4 F3 00 04 {seq:u8} {body} 00 EF"
+    },
+    "rcspSet": {
+      "layout": "FE DC BA C4 F2 {len:u16be} {seq:u8} {body} EF",
+      "len": {
+        "covers": "body",
+        "adjust": 1
+      }
+    }
+  },
+  "controls": [
+    {
+      "id": "anc-mode",
+      "type": "choice",
+      "provides": "xiaomi.anc-mode",
+      "icon": "ear.and.waveform",
+      "name": {
+        "en": "Noise Control",
+        "pt": "Controle de Ruído"
+      },
+      "options": [
+        { "value": "off", "label": { "en": "Off", "pt": "Desligado" }, "bytes": "00 00" },
+        { "value": "anc", "label": { "en": "ANC", "pt": "ANC" }, "bytes": "01 00" },
+        { "value": "transparency", "label": { "en": "Transparency", "pt": "Transparência" }, "bytes": "02 00" }
+      ],
+      "set": {
+        "frame": "rcspSet",
+        "body": "04 00 0B {bytes}",
+        "ack": {
+          "match": "FE DC BA 04 F2 00 02 00 ?? EF",
+          "timeout": 2
+        }
+      },
+      "query": {
+        "frame": "rcspGet",
+        "body": "00 0B",
+        "reply": {
+          "match": "FE DC BA 04 F3 00 0B 00 ?? 04 00 0B ?? ?? *",
+          "timeout": 1,
+          "field": {
+            "offset": 12,
+            "type": "u8",
+            "map": {
+              "0": "off",
+              "1": "anc",
+              "2": "transparency"
+            }
+          }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "adaptive-anc",
+      "type": "toggle",
+      "provides": "xiaomi.adaptive-anc",
+      "icon": "waveform.badge.magnifyingglass",
+      "name": {
+        "en": "Adaptive ANC",
+        "pt": "ANC Adaptativo"
+      },
+      "on": "01",
+      "off": "00",
+      "set": {
+        "frame": "rcspSet",
+        "body": "03 00 25 {bytes}",
+        "ack": {
+          "match": "FE DC BA 04 F2 00 02 00 ?? EF",
+          "timeout": 2
+        }
+      },
+      "query": {
+        "frame": "rcspGet",
+        "body": "00 25",
+        "reply": {
+          "match": "FE DC BA 04 F3 00 0A 00 ?? 03 00 25 ?? *",
+          "timeout": 1,
+          "field": { "offset": 12, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "eq-preset",
+      "type": "choice",
+      "provides": "xiaomi.eq-preset",
+      "icon": "slider.horizontal.3",
+      "name": {
+        "en": "EQ Preset",
+        "pt": "Preset de EQ"
+      },
+      "options": [
+        { "value": "balanced", "label": { "en": "Balanced", "pt": "Equilibrado" }, "bytes": "00" },
+        { "value": "vocal", "label": { "en": "Enhanced Voice", "pt": "Realce Vocal" }, "bytes": "01" },
+        { "value": "bass", "label": { "en": "Enhanced Bass", "pt": "Reforço de Graves" }, "bytes": "05" },
+        { "value": "treble", "label": { "en": "Enhanced Treble", "pt": "Reforço de Agudos" }, "bytes": "06" },
+        { "value": "custom", "label": { "en": "Custom (saved on buds)", "pt": "Personalizado (salvo no fone)" }, "bytes": "0A" }
+      ],
+      "set": {
+        "frame": "rcspSet",
+        "body": "03 00 07 {bytes}",
+        "ack": {
+          "match": "FE DC BA 04 F2 00 02 00 ?? EF",
+          "timeout": 2
+        }
+      },
+      "query": {
+        "frame": "rcspGet",
+        "body": "00 07",
+        "reply": {
+          "match": "FE DC BA 04 F3 00 0A 00 ?? 03 00 07 ?? *",
+          "timeout": 1,
+          "field": { "offset": 12, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "game-mode",
+      "type": "toggle",
+      "provides": "xiaomi.game-mode",
+      "icon": "gamecontroller",
+      "name": {
+        "en": "Game Mode",
+        "pt": "Modo Jogo"
+      },
+      "on": "01",
+      "off": "00",
+      "set": {
+        "frame": "rcspSet",
+        "body": "03 00 2F {bytes}",
+        "ack": {
+          "match": "FE DC BA 04 F2 00 02 00 ?? EF",
+          "timeout": 2
+        }
+      },
+      "query": {
+        "frame": "rcspGet",
+        "body": "00 2F",
+        "reply": {
+          "match": "FE DC BA 04 F3 00 0A 00 ?? 03 00 2F ?? *",
+          "timeout": 1,
+          "field": { "offset": 12, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "dual-connection",
+      "type": "toggle",
+      "provides": "xiaomi.dual-connection",
+      "icon": "point.3.connected.trianglepath.dotted",
+      "name": {
+        "en": "Dual Connection",
+        "pt": "Conexão Dupla"
+      },
+      "on": "01",
+      "off": "00",
+      "set": {
+        "frame": "rcspSet",
+        "body": "03 00 04 {bytes}",
+        "ack": {
+          "match": "FE DC BA 04 F2 00 02 00 ?? EF",
+          "timeout": 2
+        }
+      },
+      "query": {
+        "frame": "rcspGet",
+        "body": "00 04",
+        "reply": {
+          "match": "FE DC BA 04 F3 00 0A 00 ?? 03 00 04 ?? *",
+          "timeout": 1,
+          "field": { "offset": 12, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "auto-answer",
+      "type": "toggle",
+      "provides": "xiaomi.auto-answer",
+      "icon": "phone.arrow.down.left",
+      "name": {
+        "en": "Auto-Answer",
+        "pt": "Atendimento Automático"
+      },
+      "on": "01",
+      "off": "00",
+      "set": {
+        "frame": "rcspSet",
+        "body": "03 00 03 {bytes}",
+        "ack": {
+          "match": "FE DC BA 04 F2 00 02 00 ?? EF",
+          "timeout": 2
+        }
+      },
+      "query": {
+        "frame": "rcspGet",
+        "body": "00 03",
+        "reply": {
+          "match": "FE DC BA 04 F3 00 0A 00 ?? 03 00 03 ?? *",
+          "timeout": 1,
+          "field": { "offset": 12, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    }
+  ]
+}
