@@ -1,0 +1,227 @@
+{
+  "format": 3,
+  "requires": [
+    "controls",
+    "frames",
+    "choice",
+    "toggle",
+    "query"
+  ],
+  "minAppVersion": "1.2.0",
+  "id": "io.github.redmagikarp13.kz-xtra-pro",
+  "version": "1.0.0",
+  "name": {
+    "en": "KZ Xtra Pro: ANC, EQ, Game Mode & Settings",
+    "pt": "KZ Xtra Pro: ANC, EQ, Modo Jogo e Ajustes"
+  },
+  "description": {
+    "en": "Controls Noise Control (Off / ANC / Transparency / Adaptive ANC / Wind Reduction), EQ Preset, Game Mode, Dual Connection, Prompt Volume and Prompt Language on KZ Xtra Pro (QCC5181, firmware 5181-tw20_20250902_V0.1.8) over GAIA v3 / SPP. All 6 queries and Noise Control / EQ writes were tested on real hardware.",
+    "pt": "Controla Controle de Ruído (Desligado / ANC / Transparência / ANC Adaptativo / Redução de Vento), Preset de EQ, Modo Jogo, Conexão Dupla, Volume e Idioma dos Avisos no KZ Xtra Pro (QCC5181, firmware 5181-tw20_20250902_V0.1.8) via GAIA v3 / SPP. As 6 leituras e a escrita de Controle de Ruído / EQ foram testadas em hardware real."
+  },
+  "author": "redmagikarp13",
+  "homepage": "https://github.com/redmagikarp13",
+  "match": [
+    {
+      "name": "*Xtra Pro*"
+    }
+  ],
+  "transport": {
+    "type": "rfcomm",
+    "service": "spp"
+  },
+  "frames": {
+    "kz": {
+      "layout": "FF 03 00 {len:u8} 00 0A {body}",
+      "len": {
+        "covers": "body",
+        "adjust": -2
+      }
+    }
+  },
+  "controls": [
+    {
+      "id": "voice-mode",
+      "type": "choice",
+      "provides": "kz.voice-mode",
+      "icon": "ear.and.waveform",
+      "name": {
+        "en": "Noise Control",
+        "pt": "Controle de Ruído"
+      },
+      "options": [
+        { "value": "normal", "label": { "en": "Off", "pt": "Desligado" }, "bytes": "00" },
+        { "value": "anc", "label": { "en": "ANC", "pt": "ANC" }, "bytes": "01" },
+        { "value": "transparent", "label": { "en": "Transparency", "pt": "Transparência" }, "bytes": "02" },
+        { "value": "adaptive", "label": { "en": "Adaptive ANC", "pt": "ANC Adaptativo" }, "bytes": "03" },
+        { "value": "wind", "label": { "en": "Wind Reduction", "pt": "Redução de Vento" }, "bytes": "04" }
+      ],
+      "set": {
+        "frame": "kz",
+        "body": "03 14 {bytes}",
+        "ack": {
+          "match": "FF 03 00 02 00 0A 83 15 00 ??",
+          "timeout": 3
+        }
+      },
+      "query": {
+        "frame": "kz",
+        "body": "03 15",
+        "reply": {
+          "match": "FF 03 00 02 00 0A 83 15 00 ??",
+          "timeout": 1,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "audio-effect",
+      "type": "choice",
+      "provides": "kz.audio-effect",
+      "icon": "slider.horizontal.3",
+      "name": {
+        "en": "EQ Preset",
+        "pt": "Preset de EQ"
+      },
+      "options": [
+        { "value": "standard", "label": { "en": "Standard", "pt": "Padrão" }, "bytes": "00" },
+        { "value": "bass", "label": { "en": "Bass Enhancement", "pt": "Reforço de Graves" }, "bytes": "01" },
+        { "value": "hires", "label": { "en": "High Resolution", "pt": "Alta Resolução" }, "bytes": "02" },
+        { "value": "vocal", "label": { "en": "Vocal Enhancement", "pt": "Realce Vocal" }, "bytes": "03" }
+      ],
+      "set": {
+        "frame": "kz",
+        "body": "03 54 {bytes}",
+        "ack": {
+          "match": "FF 03 00 02 00 0A 83 55 00 ??",
+          "timeout": 2
+        }
+      },
+      "query": {
+        "frame": "kz",
+        "body": "03 55",
+        "reply": {
+          "match": "FF 03 00 02 00 0A 83 55 00 ??",
+          "timeout": 1,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "onConnect": "query"
+    },
+    {
+      "id": "game-mode",
+      "type": "toggle",
+      "provides": "kz.game-mode",
+      "icon": "gamecontroller",
+      "name": {
+        "en": "Game Mode",
+        "pt": "Modo Jogo"
+      },
+      "on": "01",
+      "off": "00",
+      "set": {
+        "frame": "kz",
+        "body": "03 12 {bytes}"
+      },
+      "query": {
+        "frame": "kz",
+        "body": "03 13",
+        "reply": {
+          "match": "FF 03 00 02 00 0A 83 13 00 ??",
+          "timeout": 1,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "readback": "afterSet",
+      "onConnect": "query"
+    },
+    {
+      "id": "dual-connection",
+      "type": "toggle",
+      "provides": "kz.dual-connection",
+      "icon": "point.3.connected.trianglepath.dotted",
+      "name": {
+        "en": "Dual Connection",
+        "pt": "Conexão Dupla"
+      },
+      "on": "01",
+      "off": "00",
+      "set": {
+        "frame": "kz",
+        "body": "03 27 {bytes}"
+      },
+      "query": {
+        "frame": "kz",
+        "body": "03 26",
+        "reply": {
+          "match": "FF 03 00 02 00 0A 83 26 00 ??",
+          "timeout": 1,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "readback": "afterSet",
+      "onConnect": "query"
+    },
+    {
+      "id": "hint-volume",
+      "type": "choice",
+      "provides": "kz.hint-volume",
+      "icon": "speaker.wave.2",
+      "name": {
+        "en": "Prompt Volume",
+        "pt": "Volume dos Avisos"
+      },
+      "options": [
+        { "value": "100", "label": "100%", "bytes": "00" },
+        { "value": "75", "label": "75%", "bytes": "01" },
+        { "value": "50", "label": "50%", "bytes": "02" },
+        { "value": "25", "label": "25%", "bytes": "03" },
+        { "value": "0", "label": "0%", "bytes": "04" }
+      ],
+      "set": {
+        "frame": "kz",
+        "body": "03 38 {bytes}"
+      },
+      "query": {
+        "frame": "kz",
+        "body": "03 39",
+        "reply": {
+          "match": "FF 03 00 02 00 0A 83 39 00 ??",
+          "timeout": 1,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "readback": "afterSet",
+      "onConnect": "query"
+    },
+    {
+      "id": "hint-language",
+      "type": "choice",
+      "provides": "kz.hint-language",
+      "icon": "globe",
+      "name": {
+        "en": "Prompt Language",
+        "pt": "Idioma dos Avisos"
+      },
+      "options": [
+        { "value": "en", "label": "English", "bytes": "00" },
+        { "value": "zh", "label": "中文", "bytes": "01" }
+      ],
+      "set": {
+        "frame": "kz",
+        "body": "03 52 {bytes}"
+      },
+      "query": {
+        "frame": "kz",
+        "body": "03 53",
+        "reply": {
+          "match": "FF 03 00 02 00 0A 83 53 00 ??",
+          "timeout": 1,
+          "field": { "offset": 9, "type": "u8" }
+        }
+      },
+      "readback": "afterSet",
+      "onConnect": "query"
+    }
+  ]
+}
