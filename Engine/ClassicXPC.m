@@ -9,6 +9,8 @@
 static const char *const kServiceName = "com.apple.server.bluetooth.classic.xpc";
 static const char *const kMsgId = "kCBMsgId";
 static const char *const kMsgArgs = "kCBMsgArgs";
+// macOS 27 (26A428) message IDs; macOS 15 (Sequoia) uses IDs 6 lower for all messages above 12
+// (Apple added 6 new Classic Bluetooth XPC messages between macOS 15 and 27)
 enum {
     kMsgCheckIn = 1,
     kMsgStateChanged = 6,
@@ -27,6 +29,15 @@ enum {
     kMsgRFCOMMOpened = 62,
     kMsgRFCOMMClosed = 63,
 };
+// Offset applied to message IDs > 12: -6 on macOS 15, 0 on macOS 27+
+static int64_t kMsgIdOffset = 0;
+static int64_t MsgId(int64_t canonical) { return canonical > 12 ? canonical + kMsgIdOffset : canonical; }
+static int64_t CanonicalMsgId(int64_t actual) { return actual > 12 ? actual - kMsgIdOffset : actual; }
+
+__attribute__((constructor)) static void DetectMessageIdOffset(void) {
+    NSInteger major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    if (major < 26) kMsgIdOffset = -6;
+}
 // Check-in arguments copied from IOBluetooth: version 20161219, type 3, option kCBMsgArgIsPrivilegedDaemon=1
 static const int64_t kCheckInVersion = 20161219;
 static const int64_t kCheckInType = 3;
@@ -193,7 +204,7 @@ static BOOL WantedServiceUUID(NSString *uuidText, uint8_t wanted[16]) {
     // After invalidate the connection is nil, and sending a message on a nil connection makes XPC terminate the process (observed 2026-10-13 20:15:46: a delayed task that fired after teardown tried to close a channel)
     if (!_connection) return;
     xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_int64(message, kMsgId, messageId);
+    xpc_dictionary_set_int64(message, kMsgId, MsgId(messageId));
     if (args) xpc_dictionary_set_value(message, kMsgArgs, args);
     xpc_connection_send_message(_connection, message);
 }
@@ -229,7 +240,7 @@ static xpc_object_t LookupMessage(NSString *address) {
     xpc_object_t args = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_string(args, "kCBMsgArgAddressString", address.lowercaseString.UTF8String);
     xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_int64(message, kMsgId, kMsgRetrievePeerWithAddress);
+    xpc_dictionary_set_int64(message, kMsgId, MsgId(kMsgRetrievePeerWithAddress));
     xpc_dictionary_set_value(message, kMsgArgs, args);
     return message;
 }
@@ -371,7 +382,7 @@ static xpc_object_t LookupMessage(NSString *address) {
         return;
     }
     if (xpc_get_type(event) != XPC_TYPE_DICTIONARY) return;
-    int64_t messageId = xpc_dictionary_get_int64(event, kMsgId);
+    int64_t messageId = CanonicalMsgId(xpc_dictionary_get_int64(event, kMsgId));
     xpc_object_t args = xpc_dictionary_get_value(event, kMsgArgs);
     switch (messageId) {
         case kMsgChannelConnected: {
